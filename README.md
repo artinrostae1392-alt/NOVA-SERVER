@@ -1,16 +1,30 @@
 # NOVA-SERVER
 
-Android app for starting and stopping an embedded NOVA API process on the host phone.
+Android management app and embedded Ktor API for the NOVA messaging prototype.
 
-## First milestone
-- Android management app
-- Foreground service for a persistent server process
-- Ktor CIO HTTP server on port 8787
-- Basic GET / and GET /health endpoints
-- GitHub Actions debug APK workflow
+## Included
+- Foreground service hosting the API on port 8787 and listening on network interfaces
+- SQLite accounts, sessions, direct messages, groups, channels, channel memberships and discussions
+- Group and channel owner permissions and role badges
+- Authenticated media upload/download for images, videos and audio files (10 MB limit)
+- Owner-only release publishing endpoint for NOVA APK updates
+- Public update metadata and APK download endpoints
+- Owner tools for account tags, bans and reports
 
-## Important limitations
-This is an early local-network prototype, not a production public messaging server. It does not yet include user accounts, authentication, chat storage, media handling, WebSockets, push notifications, rate limits, or TLS. Do not expose port 8787 directly to the public internet. Android battery management and manufacturer restrictions may stop long-running services. Public access will require a secure tunnel or relay and proper authentication/TLS.
+## First run
+1. Install and open NOVA-SERVER.
+2. Start the server.
+3. Open Owner controls and claim the first owner account once.
+4. Use the owner panel's Publish NOVA update section to select a newer APK, enter a version code greater than the installed client's version, and publish it.
+5. In NOVA, configure the same server URL and use Settings -> Check for updates.
+
+## Network and security
+The embedded API binds to 0.0.0.0:8787, so other devices on the same Wi-Fi may reach it using the host phone's LAN IP. The current service uses plain HTTP and in-memory sessions; it is a development prototype. Do not forward port 8787 directly to the public internet.
+
+For users in different cities/countries, a publicly reachable relay/tunnel or hosted gateway, HTTPS/TLS, persistent session/token management, backups, rate limits, abuse protection and operational monitoring are still required. A phone behind carrier-grade NAT cannot accept arbitrary incoming internet connections by itself.
+
+## Update signing
+Android only accepts an in-place update when the new APK is signed with the same signing certificate as the installed app. Configure a protected, stable release key in CI before using this feature for public releases. Do not publish a private signing key in a public repository.
 
 ## Build
-GitHub Actions builds a debug APK on pushes to main and manual workflow dispatch. Use JDK 17 and Android SDK 35.
+GitHub Actions builds a debug APK on pushes to main. Use JDK 17 and Android SDK 35.
