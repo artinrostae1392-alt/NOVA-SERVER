@@ -29,9 +29,9 @@ import android.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.SecretKeyFactory
 
-private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.db", null, 6) {
+private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.db", null, 7) {
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE users (username TEXT PRIMARY KEY, salt TEXT NOT NULL, password_hash TEXT NOT NULL, is_owner INTEGER NOT NULL DEFAULT 0, banned INTEGER NOT NULL DEFAULT 0, tags TEXT NOT NULL DEFAULT '', tag_colors TEXT NOT NULL DEFAULT '{}', owner_color TEXT NOT NULL DEFAULT '#5546A8')")
+        db.execSQL("CREATE TABLE users (username TEXT PRIMARY KEY, salt TEXT NOT NULL, password_hash TEXT NOT NULL, is_owner INTEGER NOT NULL DEFAULT 0, banned INTEGER NOT NULL DEFAULT 0, tags TEXT NOT NULL DEFAULT '', tag_colors TEXT NOT NULL DEFAULT '{}', owner_color TEXT NOT NULL DEFAULT '#5546A8', display_name TEXT NOT NULL DEFAULT '', phone_number TEXT NOT NULL DEFAULT '')")
         db.execSQL("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, recipient TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL)")
         db.execSQL("CREATE INDEX messages_pair ON messages(sender, recipient, id)")
         db.execSQL("CREATE TABLE reports (id INTEGER PRIMARY KEY AUTOINCREMENT, reporter TEXT NOT NULL, reported TEXT NOT NULL, reason TEXT NOT NULL, details TEXT NOT NULL, created_at INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'open')")
@@ -80,6 +80,10 @@ private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.d
         if (oldVersion < 6) {
             db.execSQL("CREATE TABLE IF NOT EXISTS notifications (id INTEGER PRIMARY KEY AUTOINCREMENT, recipient TEXT NOT NULL, type TEXT NOT NULL, created_at INTEGER NOT NULL, is_read INTEGER NOT NULL DEFAULT 0)")
             db.execSQL("CREATE INDEX IF NOT EXISTS notifications_recipient ON notifications(recipient,is_read,id)")
+        }
+        if (oldVersion < 7) {
+            db.execSQL("ALTER TABLE users ADD COLUMN display_name TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE users ADD COLUMN phone_number TEXT NOT NULL DEFAULT ''")
         }
     }
 }
@@ -546,7 +550,13 @@ class ServerService : Service() {
                         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
                         val hash = passwordHash(password, salt)
                         try {
-                            val values = android.content.ContentValues().apply { put("username", username); put("salt", salt.toHex()); put("password_hash", hash) }
+                            val displayName = input.optString("displayName").trim().take(32).ifBlank { username }
+                            val phoneNumber = input.optString("phoneNumber").trim().take(20)
+                            if (phoneNumber.isNotBlank() && !phoneNumber.matches(Regex("\\+?[0-9]{7,19}"))) {
+                                call.respondText("""{"error":"Phone number must contain 7-19 digits and optional leading +"}""", ContentType.Application.Json, HttpStatusCode.BadRequest)
+                                return@post
+                            }
+                            val values = android.content.ContentValues().apply { put("username", username); put("salt", salt.toHex()); put("password_hash", hash); put("display_name", displayName); put("phone_number", phoneNumber) }
                             database.writableDatabase.insertOrThrow("users", null, values)
                             val token = UUID.randomUUID().toString(); sessions[token] = username
                             call.respondText(profile(username).put("token", token).toString(), ContentType.Application.Json)
@@ -596,6 +606,31 @@ class ServerService : Service() {
                         val result = JSONArray()
                         cursor.use { while (it.moveToNext()) result.put(JSONObject().put("username",it.getString(0))) }
                         call.respondText(result.toString(), ContentType.Application.Json)
+                    }
+
+                    post("/api/profile/update") {
+                        val username = authenticated(call)
+                        if (username == null) {
+                            call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized)
+                            return@post
+                        }
+                        val input = JSONObject(call.receiveText())
+                        val displayName = input.optString("displayName").trim()
+                        val phoneNumber = input.optString("phoneNumber").trim()
+                        if (displayName.isBlank() || displayName.length > 32) {
+                            call.respondText("""{"error":"Display name must be 1-32 characters"}""", ContentType.Application.Json, HttpStatusCode.BadRequest)
+                            return@post
+                        }
+                        if (phoneNumber.isNotBlank() && !phoneNumber.matches(Regex("\\+?[0-9]{7,19}"))) {
+                            call.respondText("""{"error":"Phone number must contain 7-19 digits and optional leading +"}""", ContentType.Application.Json, HttpStatusCode.BadRequest)
+                            return@post
+                        }
+                        val values = android.content.ContentValues().apply {
+                            put("display_name", displayName)
+                            put("phone_number", phoneNumber)
+                        }
+                        database.writableDatabase.update("users", values, "username=?", arrayOf(username))
+                        call.respondText(profile(username).toString(), ContentType.Application.Json)
                     }
 
                     get("/api/profile") {
@@ -665,8 +700,8 @@ class ServerService : Service() {
     private fun isChannelMember(id: Long, username: String): Boolean = database.readableDatabase.rawQuery("SELECT 1 FROM channel_members WHERE channel_id=? AND username=?", arrayOf(id.toString(),username)).use { it.moveToFirst() }
 
     private fun profile(username: String): JSONObject {
-        val cursor = database.readableDatabase.rawQuery("SELECT is_owner,banned,tags,tag_colors,owner_color FROM users WHERE username=?", arrayOf(username))
-        cursor.use { if (it.moveToFirst()) return JSONObject().put("username", username).put("owner", it.getInt(0) == 1).put("banned", it.getInt(1) == 1).put("tags", JSONArray(it.getString(2).split('|').filter { tag -> tag.isNotBlank() })).put("tagColors", JSONObject(it.getString(3))).put("ownerColor", it.getString(4)) }
+        val cursor = database.readableDatabase.rawQuery("SELECT is_owner,banned,tags,tag_colors,owner_color,display_name,phone_number FROM users WHERE username=?", arrayOf(username))
+        cursor.use { if (it.moveToFirst()) return JSONObject().put("username", username).put("displayName", it.getString(5).ifBlank { username }).put("phoneNumber", it.getString(6)).put("owner", it.getInt(0) == 1).put("banned", it.getInt(1) == 1).put("tags", JSONArray(it.getString(2).split('|').filter { tag -> tag.isNotBlank() })).put("tagColors", JSONObject(it.getString(3))).put("ownerColor", it.getString(4)) }
         return JSONObject().put("username", username).put("owner", false).put("tags", JSONArray())
     }
 
