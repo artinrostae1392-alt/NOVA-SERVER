@@ -19,7 +19,7 @@ Android management app and embedded Ktor API for the NOVA messaging prototype.
 5. In NOVA, configure the same server URL and use Settings -> Check for updates.
 
 ## Network and security
-The embedded API binds to 0.0.0.0:8787, so other devices on the same Wi-Fi may reach it using the host phone's LAN IP. The current service uses plain HTTP and in-memory sessions; it is a development prototype. Do not forward port 8787 directly to the public internet.
+The embedded API binds to 0.0.0.0:8787, so other devices on the same Wi-Fi may reach it using the host phone's LAN IP. Account sessions are stored in SQLite; active online presence is tracked separately through authenticated WebSocket connections and is lost when clients disconnect or the service stops. The current service still uses plain HTTP and is a development prototype. Do not forward port 8787 directly to the public internet.
 
 For users in different cities/countries, a publicly reachable relay/tunnel or hosted gateway, HTTPS/TLS, persistent session/token management, backups, rate limits, abuse protection and operational monitoring are still required. A phone behind carrier-grade NAT cannot accept arbitrary incoming internet connections by itself.
 
