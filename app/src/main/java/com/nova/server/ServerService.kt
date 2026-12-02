@@ -139,7 +139,69 @@ class ServerService : Service() {
                         userSockets.add(this)
                         try {
                             send(Frame.Text("""{"type":"connected"}"""))
-                            for (frame in incoming) { if (frame is Frame.Close) break }
+                            for (frame in incoming) {
+                                if (frame is Frame.Close) break
+                                if (frame !is Frame.Text) continue
+                                val raw = frame.readText()
+                                if (raw.length > 20000) {
+                                    send(Frame.Text(JSONObject().put("type","error").put("error","Event is too large").toString()))
+                                    continue
+                                }
+                                try {
+                                    val event = JSONObject(raw)
+                                    val type = event.optString("type")
+                                    val allowed = setOf("call.invite","call.accept","call.reject","call.end","call.offer","call.answer","call.ice","call.reaction")
+                                    if (type !in allowed) {
+                                        send(Frame.Text(JSONObject().put("type","error").put("error","Unsupported event").toString()))
+                                        continue
+                                    }
+                                    val target = event.optString("to").trim().lowercase()
+                                    val groupId = event.optLong("groupId", -1L)
+                                    val recipients = if (groupId > 0L) {
+                                        if (!isGroupMember(groupId, user)) {
+                                            send(Frame.Text(JSONObject().put("type","error").put("error","Group access denied").toString()))
+                                            continue
+                                        }
+                                        val members = mutableListOf<String>()
+                                        database.readableDatabase.rawQuery("SELECT username FROM group_members WHERE group_id=? AND username<>?", arrayOf(groupId.toString(), user)).use { c ->
+                                            while (c.moveToNext()) members.add(c.getString(0))
+                                        }
+                                        members
+                                    } else {
+                                        if (target.isBlank() || target == user) {
+                                            send(Frame.Text(JSONObject().put("type","error").put("error","A valid recipient is required").toString()))
+                                            continue
+                                        }
+                                        val exists = database.readableDatabase.rawQuery("SELECT 1 FROM users WHERE username=? AND banned=0", arrayOf(target)).use { it.moveToFirst() }
+                                        if (!exists) {
+                                            send(Frame.Text(JSONObject().put("type","error").put("error","Recipient not found").toString()))
+                                            continue
+                                        }
+                                        listOf(target)
+                                    }
+                                    val relay = JSONObject()
+                                        .put("type", type)
+                                        .put("from", user)
+                                        .put("groupId", if (groupId > 0L) groupId else JSONObject.NULL)
+                                        .put("data", event.optJSONObject("data") ?: JSONObject())
+                                    recipients.forEach { recipient ->
+                                        liveSockets[recipient]?.forEach { socket ->
+                                            try { socket.send(Frame.Text(relay.toString())) } catch (_: Exception) { liveSockets[recipient]?.remove(socket) }
+                                        }
+                                        val notificationType = if (type == "call.invite") "incoming_call" else "call_event"
+                                        if (type == "call.invite") {
+                                            val values = android.content.ContentValues().apply {
+                                                put("recipient", recipient); put("type", notificationType)
+                                                put("created_at", System.currentTimeMillis()); put("is_read", 0)
+                                            }
+                                            database.writableDatabase.insert("notifications", null, values)
+                                        }
+                                    }
+                                    send(Frame.Text(JSONObject().put("type","event.sent").put("eventType",type).put("recipients",recipients.size).toString()))
+                                } catch (_: Exception) {
+                                    send(Frame.Text(JSONObject().put("type","error").put("error","Invalid event payload").toString()))
+                                }
+                            }
                         } finally {
                             userSockets.remove(this)
                             if (userSockets.isEmpty()) liveSockets.remove(user, userSockets)
