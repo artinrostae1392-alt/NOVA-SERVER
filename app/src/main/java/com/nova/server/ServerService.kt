@@ -115,7 +115,7 @@ class ServerService : Service() {
                         }
                     }
                     get("/") { call.respondText("""{"name":"NOVA Server","api":"v1"}""", ContentType.Application.Json) }
-                    get("/health") { call.respondText("""{"status":"ok","service":"NOVA-SERVER","version":"0.4.0","features":["media","channel-discussions","app-updates"]}""", ContentType.Application.Json) }
+                    get("/health") { call.respondText("""{"status":"ok","service":"NOVA-SERVER","version":"0.5.0","features":["media","channel-discussions","app-updates"]}""", ContentType.Application.Json) }
 
                     get("/api/notifications") {
                         val user = authenticated(call)
@@ -686,7 +686,7 @@ class ServerService : Service() {
     }
     private fun notification(): Notification {
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Notification.Builder(this,CHANNEL_ID) else Notification.Builder(this)
-        return builder.setContentTitle("NOVA Server").setContentText("Local API is running on port $PORT").setSmallIcon(android.R.drawable.stat_notify_sync).setOngoing(true).build()
+        return builder.setContentTitle("سرور NOVA").setContentText("سرور محلی روی درگاه $PORT فعال است").setSmallIcon(android.R.drawable.stat_notify_sync).setOngoing(true).build()
     }
     companion object { const val PORT=8787; const val CHANNEL_ID="nova_server_channel"; const val NOTIFICATION_ID=8787 }
 }
