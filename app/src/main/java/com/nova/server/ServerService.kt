@@ -15,6 +15,9 @@ import io.ktor.server.cio.*
 import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
+import io.ktor.server.websocket.*
+import io.ktor.websocket.*
+import java.util.concurrent.CopyOnWriteArraySet
 import io.ktor.http.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -79,6 +82,7 @@ class ServerService : Service() {
     private var engine: ApplicationEngine? = null
     private lateinit var database: NovaDatabase
     private val sessions = ConcurrentHashMap<String, String>()
+    private val liveSockets = ConcurrentHashMap<String, CopyOnWriteArraySet<DefaultWebSocketServerSession>>()
 
     override fun onCreate() { super.onCreate(); createChannel(); database = NovaDatabase(this) }
 
@@ -86,7 +90,24 @@ class ServerService : Service() {
         startForeground(NOTIFICATION_ID, notification())
         if (engine == null) {
             engine = embeddedServer(CIO, host = "0.0.0.0", port = PORT) {
+                install(WebSockets)
                 routing {
+                    webSocket("/api/events") {
+                        val user = authenticated(call)
+                        if (user == null) {
+                            close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "Authentication required"))
+                            return@webSocket
+                        }
+                        val userSockets = liveSockets.getOrPut(user) { CopyOnWriteArraySet() }
+                        userSockets.add(this)
+                        try {
+                            send(Frame.Text("""{"type":"connected"}"""))
+                            for (frame in incoming) { if (frame is Frame.Close) break }
+                        } finally {
+                            userSockets.remove(this)
+                            if (userSockets.isEmpty()) liveSockets.remove(user, userSockets)
+                        }
+                    }
                     get("/") { call.respondText("""{"name":"NOVA Server","api":"v1"}""", ContentType.Application.Json) }
                     get("/health") { call.respondText("""{"status":"ok","service":"NOVA-SERVER","version":"0.4.0","features":["media","channel-discussions","app-updates"]}""", ContentType.Application.Json) }
 
@@ -532,6 +553,8 @@ class ServerService : Service() {
                         if (!exists) { call.respondText("""{"error":"Recipient not found"}""", ContentType.Application.Json, HttpStatusCode.NotFound); return@post }
                         val values = android.content.ContentValues().apply { put("sender", user); put("recipient", recipient); put("body", body); put("created_at", System.currentTimeMillis()) }
                         database.writableDatabase.insert("messages", null, values)
+                        notifyLive(recipient, "message")
+                        notifyLive(user, "message")
                         call.respondText("""{"sent":true}""", ContentType.Application.Json)
                     }
 
@@ -569,6 +592,12 @@ class ServerService : Service() {
     private fun normalizeColor(raw: String): String {
         val value = raw.trim().uppercase()
         return if (value.matches(Regex("#[0-9A-F]{6}"))) value else "#4CC9D8"
+    }
+
+    private suspend fun notifyLive(username: String, type: String) {
+        val sockets = liveSockets[username] ?: return
+        val payload = Frame.Text(JSONObject().put("type", type).toString())
+        sockets.forEach { socket -> try { socket.send(payload) } catch (_: Exception) { sockets.remove(socket) } }
     }
 
     private fun authenticated(call: ApplicationCall): String? {
