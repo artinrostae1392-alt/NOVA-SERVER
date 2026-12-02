@@ -24,13 +24,21 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.SecretKeyFactory
 
-private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.db", null, 1) {
+private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.db", null, 2) {
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE users (username TEXT PRIMARY KEY, salt TEXT NOT NULL, password_hash TEXT NOT NULL)")
+        db.execSQL("CREATE TABLE users (username TEXT PRIMARY KEY, salt TEXT NOT NULL, password_hash TEXT NOT NULL, is_owner INTEGER NOT NULL DEFAULT 0, banned INTEGER NOT NULL DEFAULT 0, tags TEXT NOT NULL DEFAULT '')")
         db.execSQL("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, recipient TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL)")
         db.execSQL("CREATE INDEX messages_pair ON messages(sender, recipient, id)")
+        db.execSQL("CREATE TABLE reports (id INTEGER PRIMARY KEY AUTOINCREMENT, reporter TEXT NOT NULL, reported TEXT NOT NULL, reason TEXT NOT NULL, details TEXT NOT NULL, created_at INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'open')")
     }
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            db.execSQL("ALTER TABLE users ADD COLUMN is_owner INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE users ADD COLUMN banned INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE users ADD COLUMN tags TEXT NOT NULL DEFAULT ''")
+            db.execSQL("CREATE TABLE IF NOT EXISTS reports (id INTEGER PRIMARY KEY AUTOINCREMENT, reporter TEXT NOT NULL, reported TEXT NOT NULL, reason TEXT NOT NULL, details TEXT NOT NULL, created_at INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'open')")
+        }
+    }
 }
 
 class ServerService : Service() {
@@ -38,11 +46,7 @@ class ServerService : Service() {
     private lateinit var database: NovaDatabase
     private val sessions = ConcurrentHashMap<String, String>()
 
-    override fun onCreate() {
-        super.onCreate()
-        createChannel()
-        database = NovaDatabase(this)
-    }
+    override fun onCreate() { super.onCreate(); createChannel(); database = NovaDatabase(this) }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForeground(NOTIFICATION_ID, notification())
@@ -50,7 +54,80 @@ class ServerService : Service() {
             engine = embeddedServer(CIO, host = "127.0.0.1", port = PORT) {
                 routing {
                     get("/") { call.respondText("""{"name":"NOVA Server","api":"v1"}""", ContentType.Application.Json) }
-                    get("/health") { call.respondText("""{"status":"ok","service":"NOVA-SERVER","version":"0.2.0"}""", ContentType.Application.Json) }
+                    get("/health") { call.respondText("""{"status":"ok","service":"NOVA-SERVER","version":"0.3.0"}""", ContentType.Application.Json) }
+
+                    post("/admin/owner") {
+                        val input = JSONObject(call.receiveText())
+                        val username = input.optString("username").trim().lowercase()
+                        val ownerExists = database.readableDatabase.rawQuery("SELECT 1 FROM users WHERE is_owner=1 LIMIT 1", null).use { it.moveToFirst() }
+                        if (ownerExists) {
+                            call.respondText("""{"error":"Owner has already been assigned"}""", ContentType.Application.Json, HttpStatusCode.Conflict)
+                            return@post
+                        }
+                        val values = android.content.ContentValues().apply { put("is_owner", 1) }
+                        val changed = database.writableDatabase.update("users", values, "username=?", arrayOf(username))
+                        if (changed == 0) {
+                            call.respondText("""{"error":"User not found"}""", ContentType.Application.Json, HttpStatusCode.NotFound)
+                        } else {
+                            call.respondText(JSONObject().put("owner", username).toString(), ContentType.Application.Json)
+                        }
+                    }
+
+                    get("/admin/users") {
+                        val cursor = database.readableDatabase.rawQuery("SELECT username,is_owner,banned,tags FROM users ORDER BY username", null)
+                        val result = JSONArray()
+                        cursor.use {
+                            while (it.moveToNext()) result.put(JSONObject().put("username", it.getString(0))
+                                .put("owner", it.getInt(1) == 1).put("banned", it.getInt(2) == 1)
+                                .put("tags", JSONArray(it.getString(3).split('|').filter { tag -> tag.isNotBlank() })))
+                        }
+                        call.respondText(result.toString(), ContentType.Application.Json)
+                    }
+
+                    post("/admin/tags") {
+                        val input = JSONObject(call.receiveText())
+                        val username = input.optString("username").trim().lowercase()
+                        val tag = input.optString("tag").trim().take(18)
+                        if (tag.isBlank()) {
+                            call.respondText("""{"error":"Tag is required"}""", ContentType.Application.Json, HttpStatusCode.BadRequest)
+                            return@post
+                        }
+                        val cursor = database.readableDatabase.rawQuery("SELECT tags FROM users WHERE username=?", arrayOf(username))
+                        var old = ""
+                        cursor.use { if (it.moveToFirst()) old = it.getString(0) else {
+                            call.respondText("""{"error":"User not found"}""", ContentType.Application.Json, HttpStatusCode.NotFound)
+                            return@post
+                        } }
+                        val tags = (old.split('|').filter { it.isNotBlank() } + tag).distinct().take(5).joinToString("|")
+                        val values = android.content.ContentValues().apply { put("tags", tags) }
+                        database.writableDatabase.update("users", values, "username=?", arrayOf(username))
+                        call.respondText(JSONObject().put("username", username).put("tags", JSONArray(tags.split('|').filter { it.isNotBlank() })).toString(), ContentType.Application.Json)
+                    }
+
+                    post("/admin/ban") {
+                        val input = JSONObject(call.receiveText())
+                        val username = input.optString("username").trim().lowercase()
+                        val banned = input.optBoolean("banned", true)
+                        val isOwner = database.readableDatabase.rawQuery("SELECT is_owner FROM users WHERE username=?", arrayOf(username)).use { it.moveToFirst() && it.getInt(0) == 1 }
+                        if (isOwner) {
+                            call.respondText("""{"error":"Owner account cannot be banned"}""", ContentType.Application.Json, HttpStatusCode.Forbidden)
+                            return@post
+                        }
+                        val values = android.content.ContentValues().apply { put("banned", if (banned) 1 else 0) }
+                        val changed = database.writableDatabase.update("users", values, "username=?", arrayOf(username))
+                        if (changed == 0) call.respondText("""{"error":"User not found"}""", ContentType.Application.Json, HttpStatusCode.NotFound)
+                        else {
+                            if (banned) sessions.entries.removeIf { it.value == username }
+                            call.respondText(JSONObject().put("username", username).put("banned", banned).toString(), ContentType.Application.Json)
+                        }
+                    }
+
+                    get("/admin/reports") {
+                        val cursor = database.readableDatabase.rawQuery("SELECT id,reporter,reported,reason,details,created_at,status FROM reports ORDER BY id DESC LIMIT 200", null)
+                        val result = JSONArray()
+                        cursor.use { while (it.moveToNext()) result.put(JSONObject().put("id",it.getLong(0)).put("reporter",it.getString(1)).put("reported",it.getString(2)).put("reason",it.getString(3)).put("details",it.getString(4)).put("time",it.getLong(5)).put("status",it.getString(6))) }
+                        call.respondText(result.toString(), ContentType.Application.Json)
+                    }
 
                     post("/api/register") {
                         val input = JSONObject(call.receiveText())
@@ -63,13 +140,10 @@ class ServerService : Service() {
                         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
                         val hash = passwordHash(password, salt)
                         try {
-                            val values = android.content.ContentValues().apply {
-                                put("username", username); put("salt", salt.toHex()); put("password_hash", hash)
-                            }
+                            val values = android.content.ContentValues().apply { put("username", username); put("salt", salt.toHex()); put("password_hash", hash) }
                             database.writableDatabase.insertOrThrow("users", null, values)
-                            val token = UUID.randomUUID().toString()
-                            sessions[token] = username
-                            call.respondText(JSONObject().put("token", token).put("username", username).toString(), ContentType.Application.Json)
+                            val token = UUID.randomUUID().toString(); sessions[token] = username
+                            call.respondText(profile(username).put("token", token).toString(), ContentType.Application.Json)
                         } catch (_: Exception) {
                             call.respondText("""{"error":"Username already exists"}""", ContentType.Application.Json, HttpStatusCode.Conflict)
                         }
@@ -79,66 +153,59 @@ class ServerService : Service() {
                         val input = JSONObject(call.receiveText())
                         val username = input.optString("username").trim().lowercase()
                         val password = input.optString("password")
-                        val cursor = database.readableDatabase.rawQuery("SELECT salt,password_hash FROM users WHERE username=?", arrayOf(username))
-                        var valid = false
-                        cursor.use {
-                            if (it.moveToFirst()) {
-                                val salt = it.getString(0).hexToBytes()
-                                valid = passwordHash(password, salt) == it.getString(1)
-                            }
+                        val cursor = database.readableDatabase.rawQuery("SELECT salt,password_hash,banned FROM users WHERE username=?", arrayOf(username))
+                        var valid = false; var banned = false
+                        cursor.use { if (it.moveToFirst()) { valid = passwordHash(password, it.getString(0).hexToBytes()) == it.getString(1); banned = it.getInt(2) == 1 } }
+                        if (banned) {
+                            call.respondText("""{"error":"This account has been banned"}""", ContentType.Application.Json, HttpStatusCode.Forbidden)
+                            return@post
                         }
                         if (!valid) {
                             call.respondText("""{"error":"Invalid username or password"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized)
                             return@post
                         }
-                        val token = UUID.randomUUID().toString()
-                        sessions[token] = username
-                        call.respondText(JSONObject().put("token", token).put("username", username).toString(), ContentType.Application.Json)
+                        val token = UUID.randomUUID().toString(); sessions[token] = username
+                        call.respondText(profile(username).put("token", token).toString(), ContentType.Application.Json)
+                    }
+
+                    post("/api/reports") {
+                        val reporter = authenticated(call)
+                        if (reporter == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@post }
+                        val input = JSONObject(call.receiveText())
+                        val reported = input.optString("username").trim().lowercase()
+                        val reason = input.optString("reason").trim().take(60)
+                        val details = input.optString("details").trim().take(500)
+                        if (reported.isBlank() || reason.isBlank() || reported == reporter) {
+                            call.respondText("""{"error":"Choose another user and a reason"}""", ContentType.Application.Json, HttpStatusCode.BadRequest); return@post
+                        }
+                        val values = android.content.ContentValues().apply { put("reporter", reporter); put("reported", reported); put("reason", reason); put("details", details); put("created_at", System.currentTimeMillis()) }
+                        database.writableDatabase.insert("reports", null, values)
+                        call.respondText("""{"submitted":true}""", ContentType.Application.Json)
                     }
 
                     post("/api/messages") {
                         val user = authenticated(call)
-                        if (user == null) {
-                            call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized)
-                            return@post
-                        }
+                        if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@post }
                         val input = JSONObject(call.receiveText())
                         val recipient = input.optString("to").trim().lowercase()
                         val body = input.optString("text").trim()
                         if (recipient.isBlank() || body.isBlank() || body.length > 4000) {
-                            call.respondText("""{"error":"Recipient and message are required; max 4000 characters"}""", ContentType.Application.Json, HttpStatusCode.BadRequest)
-                            return@post
+                            call.respondText("""{"error":"Recipient and message are required; max 4000 characters"}""", ContentType.Application.Json, HttpStatusCode.BadRequest); return@post
                         }
-                        val exists = database.readableDatabase.rawQuery("SELECT 1 FROM users WHERE username=?", arrayOf(recipient)).use { it.moveToFirst() }
-                        if (!exists) {
-                            call.respondText("""{"error":"Recipient not found"}""", ContentType.Application.Json, HttpStatusCode.NotFound)
-                            return@post
-                        }
-                        val values = android.content.ContentValues().apply {
-                            put("sender", user); put("recipient", recipient); put("body", body); put("created_at", System.currentTimeMillis())
-                        }
+                        val exists = database.readableDatabase.rawQuery("SELECT 1 FROM users WHERE username=? AND banned=0", arrayOf(recipient)).use { it.moveToFirst() }
+                        if (!exists) { call.respondText("""{"error":"Recipient not found"}""", ContentType.Application.Json, HttpStatusCode.NotFound); return@post }
+                        val values = android.content.ContentValues().apply { put("sender", user); put("recipient", recipient); put("body", body); put("created_at", System.currentTimeMillis()) }
                         database.writableDatabase.insert("messages", null, values)
                         call.respondText("""{"sent":true}""", ContentType.Application.Json)
                     }
 
                     get("/api/messages") {
                         val user = authenticated(call)
-                        if (user == null) {
-                            call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized)
-                            return@get
-                        }
+                        if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@get }
                         val other = call.request.queryParameters["with"]?.trim()?.lowercase().orEmpty()
-                        val cursor = database.readableDatabase.rawQuery(
-                            "SELECT id,sender,recipient,body,created_at FROM messages WHERE (sender=? AND recipient=?) OR (sender=? AND recipient=?) ORDER BY id DESC LIMIT 100",
-                            arrayOf(user, other, other, user)
-                        )
+                        val cursor = database.readableDatabase.rawQuery("SELECT id,sender,recipient,body,created_at FROM messages WHERE (sender=? AND recipient=?) OR (sender=? AND recipient=?) ORDER BY id DESC LIMIT 100", arrayOf(user, other, other, user))
                         val result = JSONArray()
-                        cursor.use {
-                            while (it.moveToNext()) {
-                                result.put(JSONObject().put("id", it.getLong(0)).put("from", it.getString(1))
-                                    .put("to", it.getString(2)).put("text", it.getString(3)).put("time", it.getLong(4)))
-                            }
-                        }
+                        cursor.use { while (it.moveToNext()) result.put(JSONObject().put("id",it.getLong(0)).put("from",it.getString(1)).put("to",it.getString(2)).put("text",it.getString(3)).put("time",it.getLong(4))) }
                         call.respondText(result.toString(), ContentType.Application.Json)
                     }
                 }
@@ -147,50 +214,34 @@ class ServerService : Service() {
         return START_STICKY
     }
 
+    private fun profile(username: String): JSONObject {
+        val cursor = database.readableDatabase.rawQuery("SELECT is_owner,banned,tags FROM users WHERE username=?", arrayOf(username))
+        cursor.use { if (it.moveToFirst()) return JSONObject().put("username", username).put("owner", it.getInt(0) == 1).put("banned", it.getInt(1) == 1).put("tags", JSONArray(it.getString(2).split('|').filter { tag -> tag.isNotBlank() })) }
+        return JSONObject().put("username", username).put("owner", false).put("tags", JSONArray())
+    }
+
     private fun authenticated(call: ApplicationCall): String? {
         val token = call.request.headers["Authorization"]?.removePrefix("Bearer ") ?: return null
-        return sessions[token]
+        val username = sessions[token] ?: return null
+        val banned = database.readableDatabase.rawQuery("SELECT banned FROM users WHERE username=?", arrayOf(username)).use { it.moveToFirst() && it.getInt(0) == 1 }
+        return if (banned) null else username
     }
 
     private fun passwordHash(password: String, salt: ByteArray): String {
         val spec = PBEKeySpec(password.toCharArray(), salt, 120000, 256)
-        return try {
-            SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded.toHex()
-        } finally { spec.clearPassword() }
+        return try { SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded.toHex() } finally { spec.clearPassword() }
     }
-
     private fun ByteArray.toHex() = joinToString("") { "%02x".format(it) }
     private fun String.hexToBytes() = chunked(2).map { it.toInt(16).toByte() }.toByteArray()
 
-    override fun onDestroy() {
-        engine?.stop(500, 1000)
-        engine = null
-        sessions.clear()
-        if (::database.isInitialized) database.close()
-        super.onDestroy()
-    }
-
+    override fun onDestroy() { engine?.stop(500,1000); engine=null; sessions.clear(); if (::database.isInitialized) database.close(); super.onDestroy() }
     override fun onBind(intent: Intent?): IBinder? = null
-
     private fun createChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(CHANNEL_ID, "NOVA Server", NotificationManager.IMPORTANCE_LOW)
-            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
-        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel(CHANNEL_ID,"NOVA Server",NotificationManager.IMPORTANCE_LOW))
     }
-
     private fun notification(): Notification {
-        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Notification.Builder(this, CHANNEL_ID) else Notification.Builder(this)
-        return builder.setContentTitle("NOVA Server")
-            .setContentText("Local API is running on port $PORT")
-            .setSmallIcon(android.R.drawable.stat_notify_sync)
-            .setOngoing(true)
-            .build()
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Notification.Builder(this,CHANNEL_ID) else Notification.Builder(this)
+        return builder.setContentTitle("NOVA Server").setContentText("Local API is running on port $PORT").setSmallIcon(android.R.drawable.stat_notify_sync).setOngoing(true).build()
     }
-
-    companion object {
-        const val PORT = 8787
-        const val CHANNEL_ID = "nova_server_channel"
-        const val NOTIFICATION_ID = 8787
-    }
+    companion object { const val PORT=8787; const val CHANNEL_ID="nova_server_channel"; const val NOTIFICATION_ID=8787 }
 }
