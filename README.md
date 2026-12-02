@@ -15,7 +15,7 @@ Android management app and embedded Ktor API for the NOVA messaging prototype.
 1. Install and open NOVA-SERVER.
 2. Start the server.
 3. Open Owner controls and claim the first owner account once.
-4. Use the owner panel's Publish NOVA update section to select a newer APK, enter a version code greater than the installed client's version, and publish it.
+4. After a service restart, sign in with the existing owner username and password. Use the owner panel's Publish NOVA update section to select a newer APK, enter a version code greater than the installed client's version, and publish it.
 5. In NOVA, configure the same server URL and use Settings -> Check for updates.
 
 ## Network and security
