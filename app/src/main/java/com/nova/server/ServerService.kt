@@ -87,6 +87,10 @@ private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.d
             db.execSQL("ALTER TABLE users ADD COLUMN display_name TEXT NOT NULL DEFAULT ''")
             db.execSQL("ALTER TABLE users ADD COLUMN phone_number TEXT NOT NULL DEFAULT ''")
         }
+        if (oldVersion < 8) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS auth_sessions (token TEXT PRIMARY KEY, username TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS auth_sessions_expiry ON auth_sessions(expires_at)")
+        }
     }
 }
 
@@ -96,7 +100,27 @@ class ServerService : Service() {
     private val sessions = ConcurrentHashMap<String, String>()
     private val liveSockets = ConcurrentHashMap<String, CopyOnWriteArraySet<DefaultWebSocketServerSession>>()
 
-    override fun onCreate() { super.onCreate(); createChannel(); database = NovaDatabase(this) }
+    override fun onCreate() {
+        super.onCreate()
+        createChannel()
+        database = NovaDatabase(this)
+        val now = System.currentTimeMillis()
+        val cursor = database.readableDatabase.rawQuery("SELECT token,username FROM auth_sessions WHERE expires_at>?", arrayOf(now.toString()))
+        cursor.use { while (it.moveToNext()) sessions[it.getString(0)] = it.getString(1) }
+        database.writableDatabase.delete("auth_sessions", "expires_at<=?", arrayOf(now.toString()))
+    }
+
+    private fun issueSession(username: String): String {
+        val token = UUID.randomUUID().toString()
+        val now = System.currentTimeMillis()
+        val values = android.content.ContentValues().apply {
+            put("token", token); put("username", username); put("created_at", now)
+            put("expires_at", now + 90L * 24L * 60L * 60L * 1000L)
+        }
+        database.writableDatabase.insertWithOnConflict("auth_sessions", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+        sessions[token] = username
+        return token
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForeground(NOTIFICATION_ID, notification())
