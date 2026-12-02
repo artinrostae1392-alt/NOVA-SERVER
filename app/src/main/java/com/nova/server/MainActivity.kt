@@ -105,8 +105,8 @@ private fun ServerRoot() {
     var users by remember { mutableStateOf(listOf<String>()) }
     var reports by remember { mutableStateOf(listOf<String>()) }
     var stats by remember { mutableStateOf(JSONObject()) }
-    var versionCode by remember { mutableStateOf("14") }
-    var versionName by remember { mutableStateOf("1.0.8" ) }
+    var versionCode by remember { mutableStateOf("15") }
+    var versionName by remember { mutableStateOf("1.0.9" ) }
     var releaseNotes by remember { mutableStateOf("بهبودها و رفع اشکال‌ها") }
     var apkData by remember { mutableStateOf<String?>(null) }
     var apkLabel by remember { mutableStateOf("انتخاب فایل APK") }
