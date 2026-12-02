@@ -222,9 +222,9 @@ class ServerService : Service() {
                         if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@get }
                         val id = call.parameters["id"]?.toLongOrNull()
                         if (id == null || !isGroupMember(id,user)) { call.respondText("""{"error":"Group not found or access denied"}""", ContentType.Application.Json, HttpStatusCode.Forbidden); return@get }
-                        val cursor = database.readableDatabase.rawQuery("SELECT m.id,m.sender,m.body,m.created_at,u.is_owner,u.tags,u.tag_colors,u.owner_color FROM group_messages m JOIN users u ON u.username=m.sender WHERE m.group_id=? ORDER BY m.id DESC LIMIT 100",arrayOf(id.toString()))
+                        val cursor = database.readableDatabase.rawQuery("SELECT m.id,m.sender,m.body,m.created_at,u.is_owner,u.tags,u.tag_colors,u.owner_color,(SELECT owner FROM chat_groups WHERE id=m.group_id) FROM group_messages m JOIN users u ON u.username=m.sender WHERE m.group_id=? ORDER BY m.id DESC LIMIT 100",arrayOf(id.toString()))
                         val result=JSONArray()
-                        cursor.use { while(it.moveToNext()) result.put(JSONObject().put("id",it.getLong(0)).put("from",it.getString(1)).put("text",it.getString(2)).put("time",it.getLong(3)).put("owner",it.getInt(4)==1).put("tags",JSONArray(it.getString(5).split('|').filter{t->t.isNotBlank()})).put("tagColors",JSONObject(it.getString(6))).put("ownerColor",it.getString(7))) }
+                        cursor.use { while(it.moveToNext()) { val tags=JSONArray(it.getString(5).split('|').filter{t->t.isNotBlank()}); val colors=JSONObject(it.getString(6)); if(it.getString(1)==it.getString(8)){tags.put("GROUP OWNER");colors.put("GROUP OWNER","#E6B84A")}; result.put(JSONObject().put("id",it.getLong(0)).put("from",it.getString(1)).put("text",it.getString(2)).put("time",it.getLong(3)).put("owner",it.getInt(4)==1).put("tags",tags).put("tagColors",colors).put("ownerColor",it.getString(7))) } }
                         call.respondText(result.toString(),ContentType.Application.Json)
                     }
 
@@ -278,9 +278,9 @@ class ServerService : Service() {
                         if(user==null){call.respondText("""{"error":"Authentication required"}""",ContentType.Application.Json,HttpStatusCode.Unauthorized);return@get}
                         val id=call.parameters["id"]?.toLongOrNull()
                         if(id==null){call.respondText("""{"error":"Invalid channel"}""",ContentType.Application.Json,HttpStatusCode.BadRequest);return@get}
-                        val cursor=database.readableDatabase.rawQuery("SELECT p.id,p.sender,p.body,p.created_at,u.is_owner,u.tags,u.tag_colors,u.owner_color FROM channel_posts p JOIN users u ON u.username=p.sender WHERE p.channel_id=? ORDER BY p.id DESC LIMIT 100",arrayOf(id.toString()))
+                        val cursor=database.readableDatabase.rawQuery("SELECT p.id,p.sender,p.body,p.created_at,u.is_owner,u.tags,u.tag_colors,u.owner_color,(SELECT owner FROM channels WHERE id=p.channel_id) FROM channel_posts p JOIN users u ON u.username=p.sender WHERE p.channel_id=? ORDER BY p.id DESC LIMIT 100",arrayOf(id.toString()))
                         val result=JSONArray()
-                        cursor.use{while(it.moveToNext())result.put(JSONObject().put("id",it.getLong(0)).put("from",it.getString(1)).put("text",it.getString(2)).put("time",it.getLong(3)).put("owner",it.getInt(4)==1).put("tags",JSONArray(it.getString(5).split('|').filter{t->t.isNotBlank()})).put("tagColors",JSONObject(it.getString(6))).put("ownerColor",it.getString(7)))}
+                        cursor.use{while(it.moveToNext()){val tags=JSONArray(it.getString(5).split('|').filter{t->t.isNotBlank()});val colors=JSONObject(it.getString(6));if(it.getString(1)==it.getString(8)){tags.put("CHANNEL OWNER");colors.put("CHANNEL OWNER","#E6B84A")};result.put(JSONObject().put("id",it.getLong(0)).put("from",it.getString(1)).put("text",it.getString(2)).put("time",it.getLong(3)).put("owner",it.getInt(4)==1).put("tags",tags).put("tagColors",colors).put("ownerColor",it.getString(7)))}}
                         call.respondText(result.toString(),ContentType.Application.Json)
                     }
 
