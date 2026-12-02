@@ -19,7 +19,7 @@ import io.ktor.http.*
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.SecureRandom
-import java.security.spec.PBEKeySpec
+import javax.crypto.spec.PBEKeySpec
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.SecretKeyFactory
