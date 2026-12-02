@@ -24,9 +24,9 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.SecretKeyFactory
 
-private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.db", null, 2) {
+private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.db", null, 3) {
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE users (username TEXT PRIMARY KEY, salt TEXT NOT NULL, password_hash TEXT NOT NULL, is_owner INTEGER NOT NULL DEFAULT 0, banned INTEGER NOT NULL DEFAULT 0, tags TEXT NOT NULL DEFAULT '')")
+        db.execSQL("CREATE TABLE users (username TEXT PRIMARY KEY, salt TEXT NOT NULL, password_hash TEXT NOT NULL, is_owner INTEGER NOT NULL DEFAULT 0, banned INTEGER NOT NULL DEFAULT 0, tags TEXT NOT NULL DEFAULT '', tag_colors TEXT NOT NULL DEFAULT '{}', owner_color TEXT NOT NULL DEFAULT '#5546A8')")
         db.execSQL("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, recipient TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL)")
         db.execSQL("CREATE INDEX messages_pair ON messages(sender, recipient, id)")
         db.execSQL("CREATE TABLE reports (id INTEGER PRIMARY KEY AUTOINCREMENT, reporter TEXT NOT NULL, reported TEXT NOT NULL, reason TEXT NOT NULL, details TEXT NOT NULL, created_at INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'open')")
@@ -37,6 +37,10 @@ private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.d
             db.execSQL("ALTER TABLE users ADD COLUMN banned INTEGER NOT NULL DEFAULT 0")
             db.execSQL("ALTER TABLE users ADD COLUMN tags TEXT NOT NULL DEFAULT ''")
             db.execSQL("CREATE TABLE IF NOT EXISTS reports (id INTEGER PRIMARY KEY AUTOINCREMENT, reporter TEXT NOT NULL, reported TEXT NOT NULL, reason TEXT NOT NULL, details TEXT NOT NULL, created_at INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'open')")
+        }
+        if (oldVersion < 3) {
+            db.execSQL("ALTER TABLE users ADD COLUMN tag_colors TEXT NOT NULL DEFAULT '{}'")
+            db.execSQL("ALTER TABLE users ADD COLUMN owner_color TEXT NOT NULL DEFAULT '#5546A8'")
         }
     }
 }
@@ -103,9 +107,28 @@ class ServerService : Service() {
                             return@post
                         } }
                         val tags = (old.split('|').filter { it.isNotBlank() } + tag).distinct().take(5).joinToString("|")
-                        val values = android.content.ContentValues().apply { put("tags", tags) }
+                        val color = normalizeColor(input.optString("color", "#4CC9D8"))
+                        val colorCursor = database.readableDatabase.rawQuery("SELECT tag_colors FROM users WHERE username=?", arrayOf(username))
+                        var colorMap = JSONObject()
+                        colorCursor.use { if (it.moveToFirst()) colorMap = JSONObject(it.getString(0)) }
+                        colorMap.put(tag, color)
+                        val values = android.content.ContentValues().apply { put("tags", tags); put("tag_colors", colorMap.toString()) }
                         database.writableDatabase.update("users", values, "username=?", arrayOf(username))
-                        call.respondText(JSONObject().put("username", username).put("tags", JSONArray(tags.split('|').filter { it.isNotBlank() })).toString(), ContentType.Application.Json)
+                        call.respondText(JSONObject().put("username", username).put("tags", JSONArray(tags.split('|').filter { it.isNotBlank() })).put("tagColors", colorMap).toString(), ContentType.Application.Json)
+                    }
+
+                    post("/admin/owner-color") {
+                        if (!requireOwner(call)) return@post
+                        val input = JSONObject(call.receiveText())
+                        val color = normalizeColor(input.optString("color", "#5546A8"))
+                        val ownerName = database.readableDatabase.rawQuery("SELECT username FROM users WHERE is_owner=1 LIMIT 1", null).use { if (it.moveToFirst()) it.getString(0) else "" }
+                        if (ownerName.isBlank()) {
+                            call.respondText("""{"error":"Owner not assigned"}""", ContentType.Application.Json, HttpStatusCode.NotFound)
+                            return@post
+                        }
+                        val values = android.content.ContentValues().apply { put("owner_color", color) }
+                        database.writableDatabase.update("users", values, "username=?", arrayOf(ownerName))
+                        call.respondText(JSONObject().put("username", ownerName).put("ownerColor", color).toString(), ContentType.Application.Json)
                     }
 
                     post("/admin/ban") {
@@ -177,7 +200,7 @@ class ServerService : Service() {
                     get("/api/profile") {
                         val username = call.request.queryParameters["username"]?.trim()?.lowercase().orEmpty()
                         if (username.isBlank()) { call.respondText("""{"error":"Username required"}""", ContentType.Application.Json, HttpStatusCode.BadRequest); return@get }
-                        val cursor = database.readableDatabase.rawQuery("SELECT is_owner,banned,tags FROM users WHERE username=?", arrayOf(username))
+                        val cursor = database.readableDatabase.rawQuery("SELECT is_owner,banned,tags,tag_colors,owner_color FROM users WHERE username=?", arrayOf(username))
                         cursor.use {
                             if (!it.moveToFirst()) call.respondText("""{"error":"User not found"}""", ContentType.Application.Json, HttpStatusCode.NotFound)
                             else call.respondText(JSONObject().put("username",username).put("owner",it.getInt(0)==1).put("banned",it.getInt(1)==1).put("tags",JSONArray(it.getString(2).split('|').filter { tag -> tag.isNotBlank() })).toString(), ContentType.Application.Json)
@@ -219,9 +242,9 @@ class ServerService : Service() {
                         val user = authenticated(call)
                         if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@get }
                         val other = call.request.queryParameters["with"]?.trim()?.lowercase().orEmpty()
-                        val cursor = database.readableDatabase.rawQuery("SELECT m.id,m.sender,m.recipient,m.body,m.created_at,u.is_owner,u.tags FROM messages m JOIN users u ON u.username=m.sender WHERE (m.sender=? AND m.recipient=?) OR (m.sender=? AND m.recipient=?) ORDER BY m.id DESC LIMIT 100", arrayOf(user, other, other, user))
+                        val cursor = database.readableDatabase.rawQuery("SELECT m.id,m.sender,m.recipient,m.body,m.created_at,u.is_owner,u.tags,u.tag_colors,u.owner_color FROM messages m JOIN users u ON u.username=m.sender WHERE (m.sender=? AND m.recipient=?) OR (m.sender=? AND m.recipient=?) ORDER BY m.id DESC LIMIT 100", arrayOf(user, other, other, user))
                         val result = JSONArray()
-                        cursor.use { while (it.moveToNext()) result.put(JSONObject().put("id",it.getLong(0)).put("from",it.getString(1)).put("to",it.getString(2)).put("text",it.getString(3)).put("time",it.getLong(4)).put("owner",it.getInt(5)==1).put("tags",JSONArray(it.getString(6).split('|').filter { tag -> tag.isNotBlank() }))) }
+                        cursor.use { while (it.moveToNext()) result.put(JSONObject().put("id",it.getLong(0)).put("from",it.getString(1)).put("to",it.getString(2)).put("text",it.getString(3)).put("time",it.getLong(4)).put("owner",it.getInt(5)==1).put("tags",JSONArray(it.getString(6).split('|').filter { tag -> tag.isNotBlank() })).put("tagColors",JSONObject(it.getString(7))).put("ownerColor",it.getString(8))) }
                         call.respondText(result.toString(), ContentType.Application.Json)
                     }
                 }
@@ -232,7 +255,7 @@ class ServerService : Service() {
 
     private fun profile(username: String): JSONObject {
         val cursor = database.readableDatabase.rawQuery("SELECT is_owner,banned,tags FROM users WHERE username=?", arrayOf(username))
-        cursor.use { if (it.moveToFirst()) return JSONObject().put("username", username).put("owner", it.getInt(0) == 1).put("banned", it.getInt(1) == 1).put("tags", JSONArray(it.getString(2).split('|').filter { tag -> tag.isNotBlank() })) }
+        cursor.use { if (it.moveToFirst()) return JSONObject().put("username", username).put("owner", it.getInt(0) == 1).put("banned", it.getInt(1) == 1).put("tags", JSONArray(it.getString(2).split('|').filter { tag -> tag.isNotBlank() })).put("tagColors", JSONObject(it.getString(3))).put("ownerColor", it.getString(4)) }
         return JSONObject().put("username", username).put("owner", false).put("tags", JSONArray())
     }
 
@@ -241,6 +264,11 @@ class ServerService : Service() {
         val owner = username != null && database.readableDatabase.rawQuery("SELECT is_owner FROM users WHERE username=?", arrayOf(username)).use { it.moveToFirst() && it.getInt(0) == 1 }
         if (!owner) call.respondText("""{"error":"Owner permission required"}""", ContentType.Application.Json, HttpStatusCode.Forbidden)
         return owner
+    }
+
+    private fun normalizeColor(raw: String): String {
+        val value = raw.trim().uppercase()
+        return if (value.matches(Regex("#[0-9A-F]{6}"))) value else "#4CC9D8"
     }
 
     private fun authenticated(call: ApplicationCall): String? {
