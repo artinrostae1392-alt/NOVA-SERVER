@@ -29,6 +29,7 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("io.ktor:ktor-server-core-jvm:2.3.13")
     implementation("io.ktor:ktor-server-cio-jvm:2.3.13")
+    implementation("io.ktor:ktor-server-websockets-jvm:2.3.13")
     implementation("io.ktor:ktor-server-content-negotiation-jvm:2.3.13")
     implementation("io.ktor:ktor-serialization-kotlinx-json-jvm:2.3.13")
     debugImplementation("androidx.compose.ui:ui-tooling")
