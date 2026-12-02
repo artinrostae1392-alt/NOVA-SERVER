@@ -31,7 +31,12 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileInputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -94,6 +99,46 @@ private fun ServerRoot() {
     var releaseNotes by remember { mutableStateOf("بهبودها و رفع اشکال‌ها") }
     var apkData by remember { mutableStateOf<String?>(null) }
     var apkLabel by remember { mutableStateOf("انتخاب فایل APK") }
+    val backupPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if (uri != null) {
+            scope.launch {
+                try {
+                    notice = "در حال آماده‌سازی نسخه پشتیبان…"
+                    context.stopService(Intent(context, ServerService::class.java))
+                    running = false
+                    delay(700)
+                    withContext(Dispatchers.IO) {
+                        val dbFile = context.getDatabasePath("nova.db")
+                        if (!dbFile.exists()) throw IllegalStateException("فایل پایگاه داده پیدا نشد")
+                        val output = context.contentResolver.openOutputStream(uri) ?: throw IllegalStateException("ساخت فایل پشتیبان ممکن نشد")
+                        output.use { raw ->
+                            ZipOutputStream(raw).use { zip ->
+                                fun addFile(file: File, entryName: String) {
+                                    if (!file.exists() || !file.isFile) return
+                                    zip.putNextEntry(ZipEntry(entryName))
+                                    FileInputStream(file).use { input -> input.copyTo(zip) }
+                                    zip.closeEntry()
+                                }
+                                fun addDirectory(folder: File, prefix: String) {
+                                    if (!folder.exists() || !folder.isDirectory) return
+                                    folder.listFiles()?.forEach { child ->
+                                        if (child.isDirectory) addDirectory(child, prefix + child.name + "/")
+                                        else addFile(child, prefix + child.name)
+                                    }
+                                }
+                                addFile(dbFile, "database/nova.db")
+                                addFile(File(dbFile.absolutePath + "-wal"), "database/nova.db-wal")
+                                addFile(File(dbFile.absolutePath + "-shm"), "database/nova.db-shm")
+                                addDirectory(File(context.filesDir, "media"), "media/")
+                                addDirectory(File(context.filesDir, "releases"), "releases/")
+                            }
+                        }
+                    }
+                    notice = "نسخه پشتیبان با موفقیت ذخیره شد. فایل ZIP را در جای امن نگه دار."
+                } catch (e: Exception) { notice = e.message ?: "ساخت نسخه پشتیبان ناموفق بود" }
+            }
+        }
+    }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
             try {
@@ -225,6 +270,17 @@ private fun ServerRoot() {
                             item {
                                 OutlinedButton(onClick = { refreshStats() }, enabled = token != null, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
                                     Icon(Icons.Filled.Refresh, null); Spacer(Modifier.width(8.dp)); Text("به‌روزرسانی آمار")
+                                }
+                            }
+                            item {
+                                Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
+                                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text("پشتیبان‌گیری از اطلاعات", color = ServerInk, fontWeight = FontWeight.Bold)
+                                        Text("یک فایل ZIP شامل حساب‌ها، پیام‌ها، گروه‌ها، کانال‌ها، فایل‌های رسانه‌ای و نسخه‌های منتشرشده می‌سازد. برای گرفتن نسخه سالم، سرور هنگام تهیه پشتیبان موقتاً متوقف می‌شود.", color = ServerMuted, fontSize = 11.sp)
+                                        Button(onClick = { backupPicker.launch("NOVA-server-backup.zip") }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(13.dp)) {
+                                            Icon(Icons.Filled.Backup, null); Spacer(Modifier.width(8.dp)); Text("ساخت و ذخیره نسخه پشتیبان")
+                                        }
+                                    }
                                 }
                             }
                             item {
