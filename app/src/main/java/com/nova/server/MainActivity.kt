@@ -43,7 +43,7 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 
-private val Purple = Color(0xFF7867F8)
+private val Purple = Color(0xFF287FC1)
 private const val API = "http://127.0.0.1:8787"
 
 class MainActivity : ComponentActivity() {
@@ -51,7 +51,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-        setContent { ServerDashboard(this) }
+        setContent { androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Rtl) { ServerDashboard(this) } }
     }
 }
 
@@ -95,9 +95,9 @@ private fun ServerDashboard(activity:MainActivity) {
         if(uri!=null) {
             try {
                 val bytes=context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: byteArrayOf()
-                if(bytes.size>80*1024*1024 || bytes.size<1000) { notice="APK must be under 80 MB"; releaseApk=null }
-                else { releaseApk=Base64.encodeToString(bytes,Base64.NO_WRAP); releaseFileName="APK selected · ${bytes.size/1024/1024} MB"; notice="APK ready to upload" }
-            } catch(e:Exception) { notice=e.message?:"Could not read APK"; releaseApk=null }
+                if(bytes.size>80*1024*1024 || bytes.size<1000) { notice="حجم APK باید کمتر از ۸۰ مگابایت باشد"; releaseApk=null }
+                else { releaseApk=Base64.encodeToString(bytes,Base64.NO_WRAP); releaseFileName="APK selected · ${bytes.size/1024/1024} MB"; notice="فایل APK آماده بارگذاری است" }
+            } catch(e:Exception) { notice=e.message?:"خواندن APK ناموفق بود"; releaseApk=null }
         }
     }
     val scope= rememberCoroutineScope()
@@ -117,7 +117,7 @@ private fun ServerDashboard(activity:MainActivity) {
                 Row(verticalAlignment=Alignment.CenterVertically) {
                     Box(Modifier.size(44.dp).background(Brush.linearGradient(listOf(Purple,Color(0xFF35C9D7)),),RoundedCornerShape(14.dp)),contentAlignment=Alignment.Center){Text("N",fontSize=25.sp,fontWeight=FontWeight.Black,color=Color(0xFF17212B))}
                     Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)){Text("NOVA SERVER",fontSize=21.sp,fontWeight=FontWeight.Bold,color=Color.White);Text("مرکز کنترل",fontSize=12.sp,color=muted)}
+                    Column(Modifier.weight(1f)){Text("NOVA SERVER",fontSize=21.sp,fontWeight=FontWeight.Bold,color=Color(0xFF17212B));Text("مرکز کنترل",fontSize=12.sp,color=muted)}
                     if(owner) Surface(color=Color(0xFF42366F),shape=RoundedCornerShape(50)){Text("مدیر",modifier=Modifier.padding(horizontal=11.dp,vertical=6.dp),color=Color(0xFFC9BEFF),fontSize=10.sp,fontWeight=FontWeight.Bold)}
                 }
                 Spacer(Modifier.height(22.dp))
@@ -129,7 +129,7 @@ private fun ServerDashboard(activity:MainActivity) {
                                 Spacer(Modifier.height(12.dp));Text(if(running)"سرور شما در حال اجراست" else "سرور آماده اجراست",fontSize=22.sp,fontWeight=FontWeight.Bold,color=Color.White)
                                 Text("رابط شبکه · درگاه ۸۷۸۷ (شبکه وای‌فای یکسان)",color=muted,fontSize=13.sp)
                                 Spacer(Modifier.height(20.dp))
-                                Button(onClick={val intent=Intent(activity,ServerService::class.java);if(!running){ContextCompat.startForegroundService(activity,intent);running=true;notice="سرور روشن شد"}else{activity.stopService(intent);running=false;owner=false;token="";notice="سرور خاموش شد"}},modifier=Modifier.fillMaxWidth()) {Text(if(running)"Stop server" else "Start server")}
+                                Button(onClick={val intent=Intent(activity,ServerService::class.java);if(!running){ContextCompat.startForegroundService(activity,intent);running=true;notice="سرور روشن شد"}else{activity.stopService(intent);running=false;owner=false;token="";notice="سرور خاموش شد"}},modifier=Modifier.fillMaxWidth()) {Text(if(running)"توقف سرور" else "راه‌اندازی سرور")}
                             }
                         }
                         Spacer(Modifier.height(14.dp))
@@ -152,13 +152,13 @@ private fun ServerDashboard(activity:MainActivity) {
                             Spacer(Modifier.height(8.dp))
                             Button(enabled=running&&!busy&&ownerName.isNotBlank(),onClick={scope.launch{busy=true;try{val r=JSONObject(serverApi("/admin/owner","POST",JSONObject().put("username",ownerName.trim().lowercase())));token=r.getString("token");owner=true;notice="Owner role assigned to @${r.getString("owner")}"; }catch(e:Exception){notice=e.message?:"ثبت مدیر ناموفق بود"};busy=false}},modifier=Modifier.fillMaxWidth()){Text("ثبت اولین مدیر")}
                             OutlinedTextField(ownerPassword,{ownerPassword=it},label={Text("گذرواژه مدیر فعلی")},singleLine=true,visualTransformation=PasswordVisualTransformation(),modifier=Modifier.fillMaxWidth())
-                            OutlinedButton(enabled=running&&!busy&&ownerName.isNotBlank()&&ownerPassword.isNotBlank(),onClick={scope.launch{busy=true;try{val r=JSONObject(serverApi("/admin/owner/login","POST",JSONObject().put("username",ownerName.trim().lowercase()).put("password",ownerPassword)));token=r.getString("token");owner=true;notice="مدیر وارد شد: @${r.getString("owner")}";ownerPassword=""}catch(e:Exception){notice=e.message?:"ورود مدیر ناموفق بود"};busy=false}},modifier=Modifier.fillMaxWidth()){Text("Sign in as existing owner")}
+                            OutlinedButton(enabled=running&&!busy&&ownerName.isNotBlank()&&ownerPassword.isNotBlank(),onClick={scope.launch{busy=true;try{val r=JSONObject(serverApi("/admin/owner/login","POST",JSONObject().put("username",ownerName.trim().lowercase()).put("password",ownerPassword)));token=r.getString("token");owner=true;notice="مدیر وارد شد: @${r.getString("owner")}";ownerPassword=""}catch(e:Exception){notice=e.message?:"ورود مدیر ناموفق بود"};busy=false}},modifier=Modifier.fillMaxWidth()){Text("ورود مدیر فعلی")}
                             Text("پس از راه‌اندازی دوباره سرور، با همان حساب و گذرواژه مدیر وارد شوید.",color=muted,fontSize=12.sp)
                                                         Text("این راه‌اندازی فقط یک‌بار انجام می‌شود؛ پیش از دادن دسترسی از آن استفاده کنید.",color=muted,fontSize=12.sp)
-                            Divider(Modifier.padding(vertical=12.dp),color=Color(0xFF29324A))
+                            Divider(Modifier.padding(vertical=12.dp),color=Color(0xFFE2E8F0))
 
                         } else {
-                            Surface(color=Color(0xFF1E2B3C),shape=RoundedCornerShape(18.dp)){Column(Modifier.fillMaxWidth().padding(16.dp)){Text("دسترسی مدیر فعال است",color=Color(0xFF7DE0B5),fontWeight=FontWeight.Bold);Text("می‌توانید برچسب تعیین کنید، حساب‌ها را مسدود و گزارش‌ها را بررسی کنید.",color=muted,fontSize=13.sp)}}
+                            Surface(color=Color(0xFFEAF2FA),shape=RoundedCornerShape(18.dp)){Column(Modifier.fillMaxWidth().padding(16.dp)){Text("دسترسی مدیر فعال است",color=Color(0xFF7DE0B5),fontWeight=FontWeight.Bold);Text("می‌توانید برچسب تعیین کنید، حساب‌ها را مسدود و گزارش‌ها را بررسی کنید.",color=muted,fontSize=13.sp)}}
                             Spacer(Modifier.height(14.dp))
                             OutlinedTextField(target,{target=it},label={Text("نام کاربری برای مدیریت")},modifier=Modifier.fillMaxWidth())
                             OutlinedTextField(tag,{tag=it},label={Text("برچسب نمایشی (بدون دسترسی مدیریتی)")},modifier=Modifier.fillMaxWidth())
@@ -177,17 +177,17 @@ private fun ServerDashboard(activity:MainActivity) {
                             OutlinedTextField(releaseVersionName,{releaseVersionName=it},label={Text("نام نسخه")},singleLine=true,modifier=Modifier.fillMaxWidth())
                             OutlinedTextField(releaseNotes,{releaseNotes=it},label={Text("توضیحات نسخه")},modifier=Modifier.fillMaxWidth())
                             OutlinedButton(onClick={apkPicker.launch("*/*")},modifier=Modifier.fillMaxWidth()){Text(if(releaseApk==null)"انتخاب فایل APK نوا" else releaseFileName)}
-                            Button(enabled=owner&&!busy&&releaseApk!=null&&releaseVersionCode.toIntOrNull()!=null,onClick={scope.launch{busy=true;try{val result=JSONObject(serverApi("/admin/app-update","POST",JSONObject().put("versionCode",releaseVersionCode.toInt()).put("versionName",releaseVersionName).put("notes",releaseNotes).put("apkBase64",releaseApk),token));notice="نسخه نوا منتشر شد: ${result.optString("versionName")}";releaseApk=null;releaseFileName=""}catch(e:Exception){notice=e.message?:"Could not publish update"};busy=false}},modifier=Modifier.fillMaxWidth()){Text("انتشار به‌روزرسانی برای کاربران نوا")}
-                            OutlinedButton(onClick={owner=false;token=""}){Text("Sign out owner controls")}
+                            Button(enabled=owner&&!busy&&releaseApk!=null&&releaseVersionCode.toIntOrNull()!=null,onClick={scope.launch{busy=true;try{val result=JSONObject(serverApi("/admin/app-update","POST",JSONObject().put("versionCode",releaseVersionCode.toInt()).put("versionName",releaseVersionName).put("notes",releaseNotes).put("apkBase64",releaseApk),token));notice="نسخه نوا منتشر شد: ${result.optString("versionName")}";releaseApk=null;releaseFileName=""}catch(e:Exception){notice=e.message?:"انتشار نسخه ناموفق بود"};busy=false}},modifier=Modifier.fillMaxWidth()){Text("انتشار به‌روزرسانی برای کاربران نوا")}
+                            OutlinedButton(onClick={owner=false;token=""}){Text("خروج از مدیریت")}
                         }
                     }
                     2 -> {
-                        Row(verticalAlignment=Alignment.CenterVertically){Text("کاربران",fontSize=25.sp,fontWeight=FontWeight.Bold,color=Color.White);Spacer(Modifier.weight(1f));TextButton(onClick={scope.launch{busy=true;try{val a=JSONArray(serverApi("/admin/users",token=token));userList=(0 until a.length()).map{i->val o=a.getJSONObject(i);"${o.getString("username")} · "+if(o.optBoolean("owner"))"مدیر" else if(o.optBoolean("banned"))"BANNED" else "USER"};notice="فهرست کاربران به‌روز شد"}catch(e:Exception){notice=e.message?:"ناموفق"};busy=false}}){Text("Refresh")}}
+                        Row(verticalAlignment=Alignment.CenterVertically){Text("کاربران",fontSize=25.sp,fontWeight=FontWeight.Bold,color=Color.White);Spacer(Modifier.weight(1f));TextButton(onClick={scope.launch{busy=true;try{val a=JSONArray(serverApi("/admin/users",token=token));userList=(0 until a.length()).map{i->val o=a.getJSONObject(i);"${o.getString("username")} · "+if(o.optBoolean("owner"))"مدیر" else if(o.optBoolean("banned"))"BANNED" else "USER"};notice="فهرست کاربران به‌روز شد"}catch(e:Exception){notice=e.message?:"ناموفق"};busy=false}}){Text("تازه‌سازی")}}
                         if(!owner) Text("برای مشاهده فهرست، در بخش مدیریت وارد شوید.",color=muted)
                         LazyColumn(verticalArrangement=Arrangement.spacedBy(8.dp)){items(userList){Surface(color=panel,shape=RoundedCornerShape(14.dp)){Text(it,Modifier.fillMaxWidth().padding(15.dp),color=Color.White)}}}
                     }
                     else -> {
-                        Row(verticalAlignment=Alignment.CenterVertically){Text("گزارش‌ها",fontSize=25.sp,fontWeight=FontWeight.Bold,color=Color.White);Spacer(Modifier.weight(1f));TextButton(onClick={scope.launch{busy=true;try{val a=JSONArray(serverApi("/admin/reports",token=token));reportList=(0 until a.length()).map{i->val o=a.getJSONObject(i);"#${o.getLong("id")} · @${o.getString("reporter")} → @${o.getString("reported")}\n${o.getString("reason")} · ${o.getString("details")}"};notice="گزارش‌ها به‌روز شدند"}catch(e:Exception){notice=e.message?:"ناموفق"};busy=false}}){Text("Refresh")}}
+                        Row(verticalAlignment=Alignment.CenterVertically){Text("گزارش‌ها",fontSize=25.sp,fontWeight=FontWeight.Bold,color=Color.White);Spacer(Modifier.weight(1f));TextButton(onClick={scope.launch{busy=true;try{val a=JSONArray(serverApi("/admin/reports",token=token));reportList=(0 until a.length()).map{i->val o=a.getJSONObject(i);"#${o.getLong("id")} · @${o.getString("reporter")} → @${o.getString("reported")}\n${o.getString("reason")} · ${o.getString("details")}"};notice="گزارش‌ها به‌روز شدند"}catch(e:Exception){notice=e.message?:"ناموفق"};busy=false}}){Text("تازه‌سازی")}}
                         if(!owner) Text("فقط مدیر می‌تواند گزارش‌ها را ببیند.",color=muted)
                         LazyColumn(verticalArrangement=Arrangement.spacedBy(8.dp)){items(reportList){Surface(color=panel,shape=RoundedCornerShape(14.dp)){Text(it,Modifier.fillMaxWidth().padding(15.dp),color=Color.White,fontSize=13.sp)}}}
                     }
@@ -198,7 +198,7 @@ private fun ServerDashboard(activity:MainActivity) {
     }
 }
 
-@Composable private fun InfoTile(label:String,value:String,modifier:Modifier=Modifier){Surface(modifier=modifier,color=Color(0xFF171E32),shape=RoundedCornerShape(18.dp)){Column(Modifier.padding(16.dp)){Text(label,color=Color(0xFF9AA6C0),fontSize=11.sp);Text(value,color=Color.White,fontSize=21.sp,fontWeight=FontWeight.Bold)}}}
+@Composable private fun InfoTile(label:String,value:String,modifier:Modifier=Modifier){Surface(modifier=modifier,color=Color(0xFFFFFFFF),shape=RoundedCornerShape(18.dp)){Column(Modifier.padding(16.dp)){Text(label,color=Color(0xFF9AA6C0),fontSize=11.sp);Text(value,color=Color.White,fontSize=21.sp,fontWeight=FontWeight.Bold)}}}
 
 
 @Composable
