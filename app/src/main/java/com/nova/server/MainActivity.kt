@@ -127,12 +127,10 @@ private fun ServerDashboard(activity:MainActivity) {
                         if(!owner) {
                             OutlinedTextField(ownerName,{ownerName=it},label={Text("Your registered username")},modifier=Modifier.fillMaxWidth())
                             Spacer(Modifier.height(8.dp))
-                            Button(enabled=running&&!busy&&ownerName.isNotBlank(),onClick={scope.launch{busy=true;try{val r=JSONObject(serverApi("/admin/owner","POST",JSONObject().put("username",ownerName.trim().lowercase())));notice="Owner assigned to @${r.getString("owner")}. Sign in below to manage."; }catch(e:Exception){notice=e.message?:"Could not assign owner"};busy=false}},modifier=Modifier.fillMaxWidth()){Text("Assign first owner")}
+                            Button(enabled=running&&!busy&&ownerName.isNotBlank(),onClick={scope.launch{busy=true;try{val r=JSONObject(serverApi("/admin/owner","POST",JSONObject().put("username",ownerName.trim().lowercase())));token=r.getString("token");owner=true;notice="Owner role assigned to @${r.getString("owner")}"; }catch(e:Exception){notice=e.message?:"Could not assign owner"};busy=false}},modifier=Modifier.fillMaxWidth()){Text("Assign first owner")}
                             Text("One-time setup. Only use this on your own private server before sharing access.",color=muted,fontSize=12.sp)
                             Divider(Modifier.padding(vertical=12.dp),color=Color(0xFF29324A))
-                            Text("Owner sign-in",color=Color.White,fontWeight=FontWeight.SemiBold)
-                            OutlinedTextField(token,{token=it},label={Text("Owner session token")},modifier=Modifier.fillMaxWidth())
-                            Button(enabled=running&&token.isNotBlank()&&!busy,onClick={scope.launch{busy=true;try{serverApi("/admin/users",token=token);owner=true;notice="Owner access verified"}catch(e:Exception){notice=e.message?:"Access denied"};busy=false}},modifier=Modifier.fillMaxWidth()){Text("Verify owner access")}
+
                         } else {
                             Surface(color=Color(0xFF1E2B3C),shape=RoundedCornerShape(18.dp)){Column(Modifier.fillMaxWidth().padding(16.dp)){Text("Owner privileges active",color=Color(0xFF7DE0B5),fontWeight=FontWeight.Bold);Text("You can assign decorative tags, ban accounts and review reports.",color=muted,fontSize=13.sp)}}
                             Spacer(Modifier.height(14.dp))
