@@ -28,3 +28,14 @@ Android only accepts an in-place update when the new APK is signed with the same
 
 ## Build
 GitHub Actions builds a debug APK on pushes to main. Use JDK 17 and Android SDK 35.
+
+## Calling foundation (signaling relay)
+The authenticated `/api/events` WebSocket now relays these event types:
+- `call.invite`, `call.accept`, `call.reject`, `call.end`
+- `call.offer`, `call.answer`, `call.ice`
+- `call.reaction`
+
+Send a JSON text frame with `type`, and either `to` (a username for a one-to-one call) or `groupId` (an existing group the sender belongs to). Optional call metadata belongs in the `data` object. The server authenticates the socket, checks group membership or recipient existence, limits the frame size, and relays the sender identity with the event. The relay is signaling only: it does not carry audio/video media and does not create a WebRTC peer connection.
+
+## What is still required for real internet calls
+The Android messenger still needs its WebRTC call engine and call screens wired to this signaling protocol. For reliable calls across different networks, deploy this API behind a public HTTPS/WSS endpoint and configure a TURN service (for example, coturn) with authenticated credentials and reachable UDP/TCP/TLS ports. STUN alone is not reliable on all mobile networks and NAT types. Until that deployment and end-to-end testing are complete, cross-city audio/video calling is not available.
