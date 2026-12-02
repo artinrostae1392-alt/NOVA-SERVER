@@ -567,6 +567,30 @@ class ServerService : Service() {
                         call.respondText(profile(username).put("token", token).toString(), ContentType.Application.Json)
                     }
 
+                    get("/api/chats") {
+                        val user = authenticated(call)
+                        if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@get }
+                        val sql = """SELECT peer,
+                            (SELECT body FROM messages m WHERE (m.sender=? AND m.recipient=peer) OR (m.sender=peer AND m.recipient=?) ORDER BY m.id DESC LIMIT 1),
+                            (SELECT created_at FROM messages m WHERE (m.sender=? AND m.recipient=peer) OR (m.sender=peer AND m.recipient=?) ORDER BY m.id DESC LIMIT 1)
+                            FROM (SELECT recipient AS peer FROM messages WHERE sender=? UNION SELECT sender AS peer FROM messages WHERE recipient=?) p
+                            ORDER BY 3 DESC LIMIT 100"""
+                        val cursor = database.readableDatabase.rawQuery(sql, arrayOf(user,user,user,user,user,user))
+                        val result = JSONArray()
+                        cursor.use { while (it.moveToNext()) result.put(JSONObject().put("username",it.getString(0)).put("lastMessage",it.getString(1) ?: "").put("lastTime",it.getLong(2))) }
+                        call.respondText(result.toString(), ContentType.Application.Json)
+                    }
+
+                    get("/api/users/search") {
+                        val user = authenticated(call)
+                        if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@get }
+                        val query = call.request.queryParameters["q"]?.trim().orEmpty().take(32)
+                        val cursor = database.readableDatabase.rawQuery("SELECT username FROM users WHERE username LIKE ? AND username<>? AND banned=0 ORDER BY username LIMIT 30", arrayOf("%" + query + "%", user))
+                        val result = JSONArray()
+                        cursor.use { while (it.moveToNext()) result.put(JSONObject().put("username",it.getString(0))) }
+                        call.respondText(result.toString(), ContentType.Application.Json)
+                    }
+
                     get("/api/profile") {
                         val username = call.request.queryParameters["username"]?.trim()?.lowercase().orEmpty()
                         if (username.isBlank()) { call.respondText("""{"error":"Username required"}""", ContentType.Application.Json, HttpStatusCode.BadRequest); return@get }
