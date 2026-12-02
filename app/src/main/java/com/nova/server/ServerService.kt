@@ -219,9 +219,9 @@ class ServerService : Service() {
                         val user = authenticated(call)
                         if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@get }
                         val other = call.request.queryParameters["with"]?.trim()?.lowercase().orEmpty()
-                        val cursor = database.readableDatabase.rawQuery("SELECT id,sender,recipient,body,created_at FROM messages WHERE (sender=? AND recipient=?) OR (sender=? AND recipient=?) ORDER BY id DESC LIMIT 100", arrayOf(user, other, other, user))
+                        val cursor = database.readableDatabase.rawQuery("SELECT m.id,m.sender,m.recipient,m.body,m.created_at,u.is_owner,u.tags FROM messages m JOIN users u ON u.username=m.sender WHERE (m.sender=? AND m.recipient=?) OR (m.sender=? AND m.recipient=?) ORDER BY m.id DESC LIMIT 100", arrayOf(user, other, other, user))
                         val result = JSONArray()
-                        cursor.use { while (it.moveToNext()) result.put(JSONObject().put("id",it.getLong(0)).put("from",it.getString(1)).put("to",it.getString(2)).put("text",it.getString(3)).put("time",it.getLong(4))) }
+                        cursor.use { while (it.moveToNext()) result.put(JSONObject().put("id",it.getLong(0)).put("from",it.getString(1)).put("to",it.getString(2)).put("text",it.getString(3)).put("time",it.getLong(4)).put("owner",it.getInt(5)==1).put("tags",JSONArray(it.getString(6).split('|').filter { tag -> tag.isNotBlank() }))) }
                         call.respondText(result.toString(), ContentType.Application.Json)
                     }
                 }
