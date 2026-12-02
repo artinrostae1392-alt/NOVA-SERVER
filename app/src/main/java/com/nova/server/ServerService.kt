@@ -294,6 +294,19 @@ class ServerService : Service() {
                         }
                     }
 
+                    get("/admin/stats") {
+                        if (!requireOwner(call)) return@get
+                        fun countRows(sql: String): Int = database.readableDatabase.rawQuery(sql, null).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+                        val result = JSONObject()
+                            .put("users", countRows("SELECT COUNT(*) FROM users"))
+                            .put("online", sessions.values.toSet().size)
+                            .put("messages", countRows("SELECT COUNT(*) FROM messages"))
+                            .put("groups", countRows("SELECT COUNT(*) FROM chat_groups"))
+                            .put("channels", countRows("SELECT COUNT(*) FROM channels"))
+                            .put("reports", countRows("SELECT COUNT(*) FROM reports WHERE status='open'"))
+                        call.respondText(result.toString(), ContentType.Application.Json)
+                    }
+
                     get("/admin/users") {
                         if (!requireOwner(call)) return@get
                         val cursor = database.readableDatabase.rawQuery("SELECT username,is_owner,banned,tags FROM users ORDER BY username", null)
