@@ -29,7 +29,7 @@ import android.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.SecretKeyFactory
 
-private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.db", null, 5) {
+private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.db", null, 6) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE users (username TEXT PRIMARY KEY, salt TEXT NOT NULL, password_hash TEXT NOT NULL, is_owner INTEGER NOT NULL DEFAULT 0, banned INTEGER NOT NULL DEFAULT 0, tags TEXT NOT NULL DEFAULT '', tag_colors TEXT NOT NULL DEFAULT '{}', owner_color TEXT NOT NULL DEFAULT '#5546A8')")
         db.execSQL("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, recipient TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL)")
@@ -47,6 +47,8 @@ private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.d
         db.execSQL("CREATE TABLE media_files (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, target_type TEXT NOT NULL, target_id TEXT NOT NULL, recipient TEXT NOT NULL DEFAULT '', name TEXT NOT NULL, mime TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL, created_at INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE app_releases (id INTEGER PRIMARY KEY AUTOINCREMENT, version_code INTEGER NOT NULL, version_name TEXT NOT NULL, notes TEXT NOT NULL, apk_path TEXT NOT NULL, created_at INTEGER NOT NULL)")
         db.execSQL("CREATE INDEX media_target ON media_files(target_type,target_id)")
+        db.execSQL("CREATE TABLE notifications (id INTEGER PRIMARY KEY AUTOINCREMENT, recipient TEXT NOT NULL, type TEXT NOT NULL, created_at INTEGER NOT NULL, is_read INTEGER NOT NULL DEFAULT 0)")
+        db.execSQL("CREATE INDEX notifications_recipient ON notifications(recipient,is_read,id)")
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
@@ -74,6 +76,10 @@ private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.d
             db.execSQL("CREATE TABLE IF NOT EXISTS media_files (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, target_type TEXT NOT NULL, target_id TEXT NOT NULL, recipient TEXT NOT NULL DEFAULT '', name TEXT NOT NULL, mime TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL, created_at INTEGER NOT NULL)")
             db.execSQL("CREATE TABLE IF NOT EXISTS app_releases (id INTEGER PRIMARY KEY AUTOINCREMENT, version_code INTEGER NOT NULL, version_name TEXT NOT NULL, notes TEXT NOT NULL, apk_path TEXT NOT NULL, created_at INTEGER NOT NULL)")
             db.execSQL("CREATE INDEX IF NOT EXISTS media_target ON media_files(target_type,target_id)")
+        }
+        if (oldVersion < 6) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS notifications (id INTEGER PRIMARY KEY AUTOINCREMENT, recipient TEXT NOT NULL, type TEXT NOT NULL, created_at INTEGER NOT NULL, is_read INTEGER NOT NULL DEFAULT 0)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS notifications_recipient ON notifications(recipient,is_read,id)")
         }
     }
 }
@@ -110,6 +116,23 @@ class ServerService : Service() {
                     }
                     get("/") { call.respondText("""{"name":"NOVA Server","api":"v1"}""", ContentType.Application.Json) }
                     get("/health") { call.respondText("""{"status":"ok","service":"NOVA-SERVER","version":"0.4.0","features":["media","channel-discussions","app-updates"]}""", ContentType.Application.Json) }
+
+                    get("/api/notifications") {
+                        val user = authenticated(call)
+                        if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@get }
+                        val limit = (call.request.queryParameters["limit"]?.toIntOrNull() ?: 50).coerceIn(1,100)
+                        val cursor = database.readableDatabase.rawQuery("SELECT id,type,created_at FROM notifications WHERE recipient=? AND is_read=0 ORDER BY id DESC LIMIT ?", arrayOf(user,limit.toString()))
+                        val result = JSONArray()
+                        cursor.use { while (it.moveToNext()) result.put(JSONObject().put("id",it.getLong(0)).put("type",it.getString(1)).put("createdAt",it.getLong(2))) }
+                        call.respondText(result.toString(), ContentType.Application.Json)
+                    }
+
+                    post("/api/notifications/read") {
+                        val user = authenticated(call)
+                        if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@post }
+                        val changed = database.writableDatabase.update("notifications", android.content.ContentValues().apply { put("is_read",1) }, "recipient=? AND is_read=0", arrayOf(user))
+                        call.respondText(JSONObject().put("markedRead",changed).toString(), ContentType.Application.Json)
+                    }
 
                     get("/api/app-update") {
                         val latest = database.readableDatabase.rawQuery("SELECT version_code,version_name,notes,created_at FROM app_releases ORDER BY version_code DESC LIMIT 1", null)
@@ -188,25 +211,25 @@ class ServerService : Service() {
                             "direct" -> {
                                 val m=android.content.ContentValues().apply { put("sender",user); put("recipient",recipient); put("body",marker); put("created_at",stamp) }
                                 database.writableDatabase.insert("messages",null,m)
-                                notifyLive(recipient,"message"); notifyLive(user,"message")
+                                notifyLive(recipient,"message")
                             }
                             "group" -> {
                                 val groupId=targetId.toLong()
                                 val m=android.content.ContentValues().apply { put("group_id",groupId); put("sender",user); put("body",marker); put("created_at",stamp) }
                                 database.writableDatabase.insert("group_messages",null,m)
-                                notifyGroupMembers(groupId,"group_message")
+                                notifyGroupMembers(groupId,"group_message",user)
                             }
                             "channel" -> {
                                 val channelId=targetId.toLong()
                                 val m=android.content.ContentValues().apply { put("channel_id",channelId); put("sender",user); put("body",marker); put("created_at",stamp) }
                                 database.writableDatabase.insert("channel_posts",null,m)
-                                notifyChannelMembers(channelId,"channel_post")
+                                notifyChannelMembers(channelId,"channel_post",user)
                             }
                             "discussion" -> {
                                 val channelId=targetId.toLong()
                                 val m=android.content.ContentValues().apply { put("channel_id",channelId); put("sender",user); put("body",marker); put("created_at",stamp) }
                                 database.writableDatabase.insert("channel_discussion_messages",null,m)
-                                notifyChannelMembers(channelId,"discussion_message")
+                                notifyChannelMembers(channelId,"discussion_message",user)
                             }
                         }
                         call.respondText(JSONObject().put("uploaded",true).put("mediaId",mediaId).put("name",name).put("size",bytes.size).toString(),ContentType.Application.Json)
@@ -396,7 +419,7 @@ class ServerService : Service() {
                         if (body.isBlank() || body.length>4000) { call.respondText("""{"error":"Message must be 1-4000 characters"}""", ContentType.Application.Json, HttpStatusCode.BadRequest); return@post }
                         val values = android.content.ContentValues().apply { put("group_id",id); put("sender",user); put("body",body); put("created_at",System.currentTimeMillis()) }
                         database.writableDatabase.insert("group_messages",null,values)
-                        notifyGroupMembers(id,"group_message")
+                        notifyGroupMembers(id,"group_message",user)
                         call.respondText("""{"sent":true}""",ContentType.Application.Json)
                     }
 
@@ -451,7 +474,7 @@ class ServerService : Service() {
                         if(body.isBlank()||body.length>4000){call.respondText("""{"error":"Message must be 1-4000 characters"}""",ContentType.Application.Json,HttpStatusCode.BadRequest);return@post}
                         val values=android.content.ContentValues().apply{put("channel_id",id);put("sender",user);put("body",body);put("created_at",System.currentTimeMillis())}
                         database.writableDatabase.insert("channel_discussion_messages",null,values)
-                        notifyChannelMembers(id,"discussion_message")
+                        notifyChannelMembers(id,"discussion_message",user)
                         call.respondText("""{"sent":true}""",ContentType.Application.Json)
                     }
 
@@ -477,7 +500,7 @@ class ServerService : Service() {
                         if(body.isBlank()||body.length>4000){call.respondText("""{"error":"Post must be 1-4000 characters"}""",ContentType.Application.Json,HttpStatusCode.BadRequest);return@post}
                         val values=android.content.ContentValues().apply{put("channel_id",id);put("sender",user);put("body",body);put("created_at",System.currentTimeMillis())}
                         database.writableDatabase.insert("channel_posts",null,values)
-                        notifyChannelMembers(id,"channel_post")
+                        notifyChannelMembers(id,"channel_post",user)
                         call.respondText("""{"published":true}""",ContentType.Application.Json)
                     }
 
@@ -576,7 +599,6 @@ class ServerService : Service() {
                         val values = android.content.ContentValues().apply { put("sender", user); put("recipient", recipient); put("body", body); put("created_at", System.currentTimeMillis()) }
                         database.writableDatabase.insert("messages", null, values)
                         notifyLive(recipient, "message")
-                        notifyLive(user, "message")
                         call.respondText("""{"sent":true}""", ContentType.Application.Json)
                     }
 
@@ -616,21 +638,28 @@ class ServerService : Service() {
         return if (value.matches(Regex("#[0-9A-F]{6}"))) value else "#4CC9D8"
     }
 
-    private suspend fun notifyGroupMembers(groupId: Long, type: String) {
-        val cursor = database.readableDatabase.rawQuery("SELECT username FROM group_members WHERE group_id=?", arrayOf(groupId.toString()))
+    private suspend fun notifyGroupMembers(groupId: Long, type: String, actor: String) {
+        val cursor = database.readableDatabase.rawQuery("SELECT username FROM group_members WHERE group_id=? AND username<>?", arrayOf(groupId.toString(),actor))
         val members = mutableListOf<String>()
         cursor.use { while (it.moveToNext()) members.add(it.getString(0)) }
         members.forEach { notifyLive(it,type) }
     }
 
-    private suspend fun notifyChannelMembers(channelId: Long, type: String) {
-        val cursor = database.readableDatabase.rawQuery("SELECT username FROM channel_members WHERE channel_id=?", arrayOf(channelId.toString()))
+    private suspend fun notifyChannelMembers(channelId: Long, type: String, actor: String) {
+        val cursor = database.readableDatabase.rawQuery("SELECT username FROM channel_members WHERE channel_id=? AND username<>?", arrayOf(channelId.toString(),actor))
         val members = mutableListOf<String>()
         cursor.use { while (it.moveToNext()) members.add(it.getString(0)) }
         members.forEach { notifyLive(it,type) }
     }
 
     private suspend fun notifyLive(username: String, type: String) {
+        val values = android.content.ContentValues().apply {
+            put("recipient",username)
+            put("type",type)
+            put("created_at",System.currentTimeMillis())
+            put("is_read",0)
+        }
+        database.writableDatabase.insert("notifications",null,values)
         val sockets = liveSockets[username] ?: return
         val payload = Frame.Text(JSONObject().put("type", type).toString())
         sockets.forEach { socket -> try { socket.send(payload) } catch (_: Exception) { sockets.remove(socket) } }
