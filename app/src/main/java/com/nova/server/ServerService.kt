@@ -307,8 +307,7 @@ class ServerService : Service() {
                             call.respondText("""{"error":"Invalid owner username or password"}""",ContentType.Application.Json,HttpStatusCode.Unauthorized)
                             return@post
                         }
-                        val token=UUID.randomUUID().toString()
-                        sessions[token]=username
+                        val token = issueSession(username)
                         call.respondText(JSONObject().put("owner",username).put("token",token).toString(),ContentType.Application.Json)
                     }
 
@@ -325,8 +324,7 @@ class ServerService : Service() {
                         if (changed == 0) {
                             call.respondText("""{"error":"User not found"}""", ContentType.Application.Json, HttpStatusCode.NotFound)
                         } else {
-                            val token = UUID.randomUUID().toString()
-                            sessions[token] = username
+                            val token = issueSession(username)
                             call.respondText(JSONObject().put("owner", username).put("token", token).toString(), ContentType.Application.Json)
                         }
                     }
@@ -584,7 +582,7 @@ class ServerService : Service() {
                             }
                             val values = android.content.ContentValues().apply { put("username", username); put("salt", salt.toHex()); put("password_hash", hash); put("display_name", displayName); put("phone_number", phoneNumber) }
                             database.writableDatabase.insertOrThrow("users", null, values)
-                            val token = UUID.randomUUID().toString(); sessions[token] = username
+                            val token = issueSession(username)
                             call.respondText(profile(username).put("token", token).toString(), ContentType.Application.Json)
                         } catch (_: Exception) {
                             call.respondText("""{"error":"Username already exists"}""", ContentType.Application.Json, HttpStatusCode.Conflict)
@@ -606,7 +604,7 @@ class ServerService : Service() {
                             call.respondText("""{"error":"Invalid username or password"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized)
                             return@post
                         }
-                        val token = UUID.randomUUID().toString(); sessions[token] = username
+                        val token = issueSession(username)
                         call.respondText(profile(username).put("token", token).toString(), ContentType.Application.Json)
                     }
 
@@ -774,6 +772,8 @@ class ServerService : Service() {
     private fun authenticated(call: ApplicationCall): String? {
         val token = call.request.headers["Authorization"]?.removePrefix("Bearer ") ?: return null
         val username = sessions[token] ?: return null
+        val valid = database.readableDatabase.rawQuery("SELECT 1 FROM auth_sessions WHERE token=? AND expires_at>?", arrayOf(token, System.currentTimeMillis().toString())).use { it.moveToFirst() }
+        if (!valid) { sessions.remove(token); return null }
         val banned = database.readableDatabase.rawQuery("SELECT banned FROM users WHERE username=?", arrayOf(username)).use { it.moveToFirst() && it.getInt(0) == 1 }
         return if (banned) null else username
     }
