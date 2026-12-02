@@ -257,6 +257,26 @@ private fun ServerRoot() {
                                             colors = ButtonDefaults.buttonColors(containerColor = if (running) Color(0xFFB84B54) else Color(0xFF35B88C)),
                                             shape = RoundedCornerShape(15.dp)
                                         ) { Icon(if (running) Icons.Filled.Stop else Icons.Filled.PlayArrow, null); Spacer(Modifier.width(8.dp)); Text(if (running) "توقف سرور" else "روشن‌کردن سرور", fontWeight = FontWeight.Bold) }
+                                        Spacer(Modifier.height(9.dp))
+                                        OutlinedButton(
+                                            onClick = {
+                                                val connectionAddress = "http://" + localServerAddress + ":8787"
+                                                val share = Intent(Intent.ACTION_SEND).apply {
+                                                    type = "text/plain"
+                                                    putExtra(Intent.EXTRA_TEXT, connectionAddress)
+                                                }
+                                                context.startActivity(Intent.createChooser(share, "اتصال به NOVA Messenger"))
+                                                notice = "نشانی اتصال برای اشتراک‌گذاری آماده شد"
+                                            },
+                                            enabled = running && localServerAddress != "IP پیدا نشد",
+                                            modifier = Modifier.fillMaxWidth().height(47.dp),
+                                            shape = RoundedCornerShape(14.dp)
+                                        ) {
+                                            Icon(Icons.Filled.Link, null)
+                                            Spacer(Modifier.width(8.dp))
+                                            Text("اتصال به پیام‌رسان")
+                                        }
+                                        Text("با انتخاب NOVA Messenger، نشانی سرور خودکار در آن ذخیره می‌شود. برای دستگاه‌های دیگر، همین نشانی را می‌توانی به اشتراک بگذاری.", color = Color(0xFFB6CECE), fontSize = 10.sp)
                                     }
                                 }
                             }
