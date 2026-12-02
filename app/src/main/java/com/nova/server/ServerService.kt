@@ -194,6 +194,24 @@ class ServerService : Service() {
                         else { call.response.header(HttpHeaders.ContentDisposition,"inline; filename=\"$name\""); call.respondBytes(file.readBytes(),ContentType.parse(mime)) }
                     }
 
+                    post("/admin/owner/login") {
+                        val input=JSONObject(call.receiveText())
+                        val username=input.optString("username").trim().lowercase()
+                        val password=input.optString("password")
+                        val cursor=database.readableDatabase.rawQuery("SELECT salt,password_hash,is_owner,banned FROM users WHERE username=?",arrayOf(username))
+                        var valid=false
+                        var isOwner=false
+                        var banned=false
+                        cursor.use { if(it.moveToFirst()) { valid=passwordHash(password,it.getString(0).hexToBytes())==it.getString(1); isOwner=it.getInt(2)==1; banned=it.getInt(3)==1 } }
+                        if(!valid || !isOwner || banned) {
+                            call.respondText("""{"error":"Invalid owner username or password"}""",ContentType.Application.Json,HttpStatusCode.Unauthorized)
+                            return@post
+                        }
+                        val token=UUID.randomUUID().toString()
+                        sessions[token]=username
+                        call.respondText(JSONObject().put("owner",username).put("token",token).toString(),ContentType.Application.Json)
+                    }
+
                     post("/admin/owner") {
                         val input = JSONObject(call.receiveText())
                         val username = input.optString("username").trim().lowercase()
