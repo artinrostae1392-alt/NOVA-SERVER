@@ -24,7 +24,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.SecretKeyFactory
 
-private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.db", null, 3) {
+private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.db", null, 4) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE users (username TEXT PRIMARY KEY, salt TEXT NOT NULL, password_hash TEXT NOT NULL, is_owner INTEGER NOT NULL DEFAULT 0, banned INTEGER NOT NULL DEFAULT 0, tags TEXT NOT NULL DEFAULT '', tag_colors TEXT NOT NULL DEFAULT '{}', owner_color TEXT NOT NULL DEFAULT '#5546A8')")
         db.execSQL("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, recipient TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL)")
@@ -41,6 +41,16 @@ private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.d
         if (oldVersion < 3) {
             db.execSQL("ALTER TABLE users ADD COLUMN tag_colors TEXT NOT NULL DEFAULT '{}'")
             db.execSQL("ALTER TABLE users ADD COLUMN owner_color TEXT NOT NULL DEFAULT '#5546A8'")
+        }
+        if (oldVersion < 4) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS chat_groups (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, owner TEXT NOT NULL, created_at INTEGER NOT NULL)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS group_members (group_id INTEGER NOT NULL, username TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'member', joined_at INTEGER NOT NULL, PRIMARY KEY(group_id,username), FOREIGN KEY(group_id) REFERENCES chat_groups(id))")
+            db.execSQL("CREATE TABLE IF NOT EXISTS group_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, group_id INTEGER NOT NULL, sender TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS group_messages_group ON group_messages(group_id,id)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS channels (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', owner TEXT NOT NULL, created_at INTEGER NOT NULL)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS channel_members (channel_id INTEGER NOT NULL, username TEXT NOT NULL, joined_at INTEGER NOT NULL, PRIMARY KEY(channel_id,username), FOREIGN KEY(channel_id) REFERENCES channels(id))")
+            db.execSQL("CREATE TABLE IF NOT EXISTS channel_posts (id INTEGER PRIMARY KEY AUTOINCREMENT, channel_id INTEGER NOT NULL, sender TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS channel_posts_channel ON channel_posts(channel_id,id)")
         }
     }
 }
@@ -158,6 +168,122 @@ class ServerService : Service() {
                         call.respondText(result.toString(), ContentType.Application.Json)
                     }
 
+                    post("/api/groups") {
+                        val user = authenticated(call)
+                        if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@post }
+                        val input = JSONObject(call.receiveText())
+                        val name = input.optString("name").trim().take(32)
+                        if (name.length < 2) { call.respondText("""{"error":"Group name must be at least 2 characters"}""", ContentType.Application.Json, HttpStatusCode.BadRequest); return@post }
+                        val values = android.content.ContentValues().apply { put("name", name); put("owner", user); put("created_at", System.currentTimeMillis()) }
+                        val id = database.writableDatabase.insert("chat_groups", null, values)
+                        val member = android.content.ContentValues().apply { put("group_id", id); put("username", user); put("role", "owner"); put("joined_at", System.currentTimeMillis()) }
+                        database.writableDatabase.insert("group_members", null, member)
+                        call.respondText(JSONObject().put("id", id).put("name", name).put("owner", user).toString(), ContentType.Application.Json)
+                    }
+
+                    get("/api/groups") {
+                        val user = authenticated(call)
+                        if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@get }
+                        val cursor = database.readableDatabase.rawQuery("SELECT g.id,g.name,g.owner,(SELECT COUNT(*) FROM group_members m WHERE m.group_id=g.id) FROM chat_groups g JOIN group_members mine ON mine.group_id=g.id WHERE mine.username=? ORDER BY g.id DESC", arrayOf(user))
+                        val result = JSONArray()
+                        cursor.use { while (it.moveToNext()) result.put(JSONObject().put("id",it.getLong(0)).put("name",it.getString(1)).put("owner",it.getString(2)).put("members",it.getInt(3))) }
+                        call.respondText(result.toString(), ContentType.Application.Json)
+                    }
+
+                    post("/api/groups/{id}/members") {
+                        val user = authenticated(call)
+                        if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@post }
+                        val id = call.parameters["id"]?.toLongOrNull()
+                        if (id == null) { call.respondText("""{"error":"Invalid group"}""", ContentType.Application.Json, HttpStatusCode.BadRequest); return@post }
+                        val owner = database.readableDatabase.rawQuery("SELECT owner FROM chat_groups WHERE id=?", arrayOf(id.toString())).use { it.moveToFirst() && it.getString(0)==user }
+                        if (!owner) { call.respondText("""{"error":"Only the group owner can add members"}""", ContentType.Application.Json, HttpStatusCode.Forbidden); return@post }
+                        val memberName = JSONObject(call.receiveText()).optString("username").trim().lowercase()
+                        val exists = database.readableDatabase.rawQuery("SELECT 1 FROM users WHERE username=? AND banned=0", arrayOf(memberName)).use { it.moveToFirst() }
+                        if (!exists) { call.respondText("""{"error":"User not found"}""", ContentType.Application.Json, HttpStatusCode.NotFound); return@post }
+                        val values = android.content.ContentValues().apply { put("group_id",id); put("username",memberName); put("role","member"); put("joined_at",System.currentTimeMillis()) }
+                        val inserted = database.writableDatabase.insertWithOnConflict("group_members",null,values,SQLiteDatabase.CONFLICT_IGNORE)
+                        call.respondText(JSONObject().put("added",inserted!=-1L).put("username",memberName).toString(),ContentType.Application.Json)
+                    }
+
+                    post("/api/groups/{id}/messages") {
+                        val user = authenticated(call)
+                        if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@post }
+                        val id = call.parameters["id"]?.toLongOrNull()
+                        if (id == null || !isGroupMember(id,user)) { call.respondText("""{"error":"Group not found or access denied"}""", ContentType.Application.Json, HttpStatusCode.Forbidden); return@post }
+                        val body = JSONObject(call.receiveText()).optString("text").trim()
+                        if (body.isBlank() || body.length>4000) { call.respondText("""{"error":"Message must be 1-4000 characters"}""", ContentType.Application.Json, HttpStatusCode.BadRequest); return@post }
+                        val values = android.content.ContentValues().apply { put("group_id",id); put("sender",user); put("body",body); put("created_at",System.currentTimeMillis()) }
+                        database.writableDatabase.insert("group_messages",null,values)
+                        call.respondText("""{"sent":true}""",ContentType.Application.Json)
+                    }
+
+                    get("/api/groups/{id}/messages") {
+                        val user = authenticated(call)
+                        if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@get }
+                        val id = call.parameters["id"]?.toLongOrNull()
+                        if (id == null || !isGroupMember(id,user)) { call.respondText("""{"error":"Group not found or access denied"}""", ContentType.Application.Json, HttpStatusCode.Forbidden); return@get }
+                        val cursor = database.readableDatabase.rawQuery("SELECT m.id,m.sender,m.body,m.created_at,u.is_owner,u.tags,u.tag_colors,u.owner_color FROM group_messages m JOIN users u ON u.username=m.sender WHERE m.group_id=? ORDER BY m.id DESC LIMIT 100",arrayOf(id.toString()))
+                        val result=JSONArray()
+                        cursor.use { while(it.moveToNext()) result.put(JSONObject().put("id",it.getLong(0)).put("from",it.getString(1)).put("text",it.getString(2)).put("time",it.getLong(3)).put("owner",it.getInt(4)==1).put("tags",JSONArray(it.getString(5).split('|').filter{t->t.isNotBlank()})).put("tagColors",JSONObject(it.getString(6))).put("ownerColor",it.getString(7))) }
+                        call.respondText(result.toString(),ContentType.Application.Json)
+                    }
+
+                    post("/api/channels") {
+                        val user=authenticated(call)
+                        if(user==null){call.respondText("""{"error":"Authentication required"}""",ContentType.Application.Json,HttpStatusCode.Unauthorized);return@post}
+                        val input=JSONObject(call.receiveText()); val name=input.optString("name").trim().take(32); val description=input.optString("description").trim().take(160)
+                        if(name.length<2){call.respondText("""{"error":"Channel name must be at least 2 characters"}""",ContentType.Application.Json,HttpStatusCode.BadRequest);return@post}
+                        val values=android.content.ContentValues().apply{put("name",name);put("description",description);put("owner",user);put("created_at",System.currentTimeMillis())}
+                        val id=database.writableDatabase.insert("channels",null,values)
+                        val member=android.content.ContentValues().apply{put("channel_id",id);put("username",user);put("joined_at",System.currentTimeMillis())}
+                        database.writableDatabase.insert("channel_members",null,member)
+                        call.respondText(JSONObject().put("id",id).put("name",name).put("owner",user).toString(),ContentType.Application.Json)
+                    }
+
+                    get("/api/channels") {
+                        val user=authenticated(call)
+                        if(user==null){call.respondText("""{"error":"Authentication required"}""",ContentType.Application.Json,HttpStatusCode.Unauthorized);return@get}
+                        val cursor=database.readableDatabase.rawQuery("SELECT c.id,c.name,c.description,c.owner,(SELECT COUNT(*) FROM channel_members m WHERE m.channel_id=c.id),EXISTS(SELECT 1 FROM channel_members mine WHERE mine.channel_id=c.id AND mine.username=?) FROM channels c ORDER BY c.id DESC",arrayOf(user))
+                        val result=JSONArray()
+                        cursor.use{while(it.moveToNext())result.put(JSONObject().put("id",it.getLong(0)).put("name",it.getString(1)).put("description",it.getString(2)).put("owner",it.getString(3)).put("members",it.getInt(4)).put("joined",it.getInt(5)==1))}
+                        call.respondText(result.toString(),ContentType.Application.Json)
+                    }
+
+                    post("/api/channels/{id}/join") {
+                        val user=authenticated(call)
+                        if(user==null){call.respondText("""{"error":"Authentication required"}""",ContentType.Application.Json,HttpStatusCode.Unauthorized);return@post}
+                        val id=call.parameters["id"]?.toLongOrNull()
+                        if(id==null){call.respondText("""{"error":"Invalid channel"}""",ContentType.Application.Json,HttpStatusCode.BadRequest);return@post}
+                        val values=android.content.ContentValues().apply{put("channel_id",id);put("username",user);put("joined_at",System.currentTimeMillis())}
+                        val inserted=database.writableDatabase.insertWithOnConflict("channel_members",null,values,SQLiteDatabase.CONFLICT_IGNORE)
+                        call.respondText(JSONObject().put("joined",inserted!=-1L).toString(),ContentType.Application.Json)
+                    }
+
+                    post("/api/channels/{id}/posts") {
+                        val user=authenticated(call)
+                        if(user==null){call.respondText("""{"error":"Authentication required"}""",ContentType.Application.Json,HttpStatusCode.Unauthorized);return@post}
+                        val id=call.parameters["id"]?.toLongOrNull()
+                        if(id==null){call.respondText("""{"error":"Invalid channel"}""",ContentType.Application.Json,HttpStatusCode.BadRequest);return@post}
+                        val owner=database.readableDatabase.rawQuery("SELECT owner FROM channels WHERE id=?",arrayOf(id.toString())).use{it.moveToFirst()&&it.getString(0)==user}
+                        if(!owner){call.respondText("""{"error":"Only channel owner can publish"}""",ContentType.Application.Json,HttpStatusCode.Forbidden);return@post}
+                        val body=JSONObject(call.receiveText()).optString("text").trim()
+                        if(body.isBlank()||body.length>4000){call.respondText("""{"error":"Post must be 1-4000 characters"}""",ContentType.Application.Json,HttpStatusCode.BadRequest);return@post}
+                        val values=android.content.ContentValues().apply{put("channel_id",id);put("sender",user);put("body",body);put("created_at",System.currentTimeMillis())}
+                        database.writableDatabase.insert("channel_posts",null,values)
+                        call.respondText("""{"published":true}""",ContentType.Application.Json)
+                    }
+
+                    get("/api/channels/{id}/posts") {
+                        val user=authenticated(call)
+                        if(user==null){call.respondText("""{"error":"Authentication required"}""",ContentType.Application.Json,HttpStatusCode.Unauthorized);return@get}
+                        val id=call.parameters["id"]?.toLongOrNull()
+                        if(id==null){call.respondText("""{"error":"Invalid channel"}""",ContentType.Application.Json,HttpStatusCode.BadRequest);return@get}
+                        val cursor=database.readableDatabase.rawQuery("SELECT p.id,p.sender,p.body,p.created_at,u.is_owner,u.tags,u.tag_colors,u.owner_color FROM channel_posts p JOIN users u ON u.username=p.sender WHERE p.channel_id=? ORDER BY p.id DESC LIMIT 100",arrayOf(id.toString()))
+                        val result=JSONArray()
+                        cursor.use{while(it.moveToNext())result.put(JSONObject().put("id",it.getLong(0)).put("from",it.getString(1)).put("text",it.getString(2)).put("time",it.getLong(3)).put("owner",it.getInt(4)==1).put("tags",JSONArray(it.getString(5).split('|').filter{t->t.isNotBlank()})).put("tagColors",JSONObject(it.getString(6))).put("ownerColor",it.getString(7)))}
+                        call.respondText(result.toString(),ContentType.Application.Json)
+                    }
+
                     post("/api/register") {
                         val input = JSONObject(call.receiveText())
                         val username = input.optString("username").trim().lowercase()
@@ -207,6 +333,12 @@ class ServerService : Service() {
                         }
                     }
 
+                    get("/api/profile") {
+                        val username = call.request.queryParameters["username"]?.trim()?.lowercase().orEmpty()
+                        if (username.isBlank()) { call.respondText("""{"error":"Username required"}""", ContentType.Application.Json, HttpStatusCode.BadRequest); return@get }
+                        call.respondText(profile(username).toString(), ContentType.Application.Json)
+                    }
+
                     post("/api/reports") {
                         val reporter = authenticated(call)
                         if (reporter == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@post }
@@ -253,8 +385,10 @@ class ServerService : Service() {
         return START_STICKY
     }
 
+    private fun isGroupMember(id: Long, username: String): Boolean = database.readableDatabase.rawQuery("SELECT 1 FROM group_members WHERE group_id=? AND username=?", arrayOf(id.toString(),username)).use { it.moveToFirst() }
+
     private fun profile(username: String): JSONObject {
-        val cursor = database.readableDatabase.rawQuery("SELECT is_owner,banned,tags FROM users WHERE username=?", arrayOf(username))
+        val cursor = database.readableDatabase.rawQuery("SELECT is_owner,banned,tags,tag_colors,owner_color FROM users WHERE username=?", arrayOf(username))
         cursor.use { if (it.moveToFirst()) return JSONObject().put("username", username).put("owner", it.getInt(0) == 1).put("banned", it.getInt(1) == 1).put("tags", JSONArray(it.getString(2).split('|').filter { tag -> tag.isNotBlank() })).put("tagColors", JSONObject(it.getString(3))).put("ownerColor", it.getString(4)) }
         return JSONObject().put("username", username).put("owner", false).put("tags", JSONArray())
     }
