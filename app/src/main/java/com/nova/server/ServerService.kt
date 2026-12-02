@@ -191,7 +191,7 @@ class ServerService : Service() {
                         } }
                         val file=File(path)
                         if(!allowed || !file.exists()) call.respondText("""{"error":"Media not found or access denied"}""",ContentType.Application.Json,HttpStatusCode.NotFound)
-                        else { call.response.header(HttpHeaders.ContentDisposition,"inline; filename=\"$name\""); call.respondFile(file,ContentType.parse(mime)) }
+                        else { call.response.header(HttpHeaders.ContentDisposition,"inline; filename=\"$name\""); call.respondBytes(file.readBytes(),ContentType.parse(mime)) }
                     }
 
                     post("/admin/owner") {
