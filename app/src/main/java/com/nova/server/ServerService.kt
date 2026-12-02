@@ -236,7 +236,7 @@ class ServerService : Service() {
         return JSONObject().put("username", username).put("owner", false).put("tags", JSONArray())
     }
 
-    private fun requireOwner(call: ApplicationCall): Boolean {
+    private suspend fun requireOwner(call: ApplicationCall): Boolean {
         val username = authenticated(call)
         val owner = username != null && database.readableDatabase.rawQuery("SELECT is_owner FROM users WHERE username=?", arrayOf(username)).use { it.moveToFirst() && it.getInt(0) == 1 }
         if (!owner) call.respondText("""{"error":"Owner permission required"}""", ContentType.Application.Json, HttpStatusCode.Forbidden)
