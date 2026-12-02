@@ -205,7 +205,14 @@ class ServerService : Service() {
                         file.writeBytes(bytes)
                         val values = android.content.ContentValues().apply { put("sender",user); put("target_type",targetType); put("target_id",if(targetType=="direct") recipient else targetId); put("recipient",recipient); put("name",name); put("mime",mime); put("path",file.absolutePath); put("size",bytes.size); put("created_at",System.currentTimeMillis()) }
                         val mediaId = database.writableDatabase.insert("media_files",null,values)
-                        val marker = "[[media:$mediaId]]"
+                        val asSticker = input.optBoolean("asSticker", false)
+                        if (asSticker && !mime.startsWith("image/")) {
+                            file.delete()
+                            database.writableDatabase.delete("media_files", "id=?", arrayOf(mediaId.toString()))
+                            call.respondText("""{"error":"Stickers must be images"}""", ContentType.Application.Json, HttpStatusCode.BadRequest)
+                            return@post
+                        }
+                        val marker = if (asSticker) "[[sticker:$mediaId]]" else "[[media:$mediaId]]"
                         val stamp = System.currentTimeMillis()
                         when(targetType) {
                             "direct" -> {
