@@ -74,6 +74,7 @@ private fun ServerDashboard(activity:MainActivity) {
     var tab by remember { mutableIntStateOf(0) }
     var token by remember { mutableStateOf("") }
     var ownerName by remember { mutableStateOf("") }
+    var ownerPassword by remember { mutableStateOf("") }
     var target by remember { mutableStateOf("") }
     var tag by remember { mutableStateOf("") }
     var tagColor by remember { mutableStateOf("#4CC9D8") }
@@ -149,7 +150,10 @@ private fun ServerDashboard(activity:MainActivity) {
                             OutlinedTextField(ownerName,{ownerName=it},label={Text("Your registered username")},modifier=Modifier.fillMaxWidth())
                             Spacer(Modifier.height(8.dp))
                             Button(enabled=running&&!busy&&ownerName.isNotBlank(),onClick={scope.launch{busy=true;try{val r=JSONObject(serverApi("/admin/owner","POST",JSONObject().put("username",ownerName.trim().lowercase())));token=r.getString("token");owner=true;notice="Owner role assigned to @${r.getString("owner")}"; }catch(e:Exception){notice=e.message?:"Could not assign owner"};busy=false}},modifier=Modifier.fillMaxWidth()){Text("Assign first owner")}
-                            Text("One-time setup. Only use this on your own private server before sharing access.",color=muted,fontSize=12.sp)
+                            OutlinedTextField(ownerPassword,{ownerPassword=it},label={Text("Existing owner password")},singleLine=true,modifier=Modifier.fillMaxWidth())
+                            OutlinedButton(enabled=running&&!busy&&ownerName.isNotBlank()&&ownerPassword.isNotBlank(),onClick={scope.launch{busy=true;try{val r=JSONObject(serverApi("/admin/owner/login","POST",JSONObject().put("username",ownerName.trim().lowercase()).put("password",ownerPassword)));token=r.getString("token");owner=true;notice="Owner signed in as @${r.getString("owner")}";ownerPassword=""}catch(e:Exception){notice=e.message?:"Owner sign-in failed"};busy=false}},modifier=Modifier.fillMaxWidth()){Text("Sign in as existing owner")}
+                            Text("After restarting NOVA-SERVER, sign in with the same owner account and password.",color=muted,fontSize=12.sp)
+                                                        Text("One-time setup. Only use this on your own private server before sharing access.",color=muted,fontSize=12.sp)
                             Divider(Modifier.padding(vertical=12.dp),color=Color(0xFF29324A))
 
                         } else {
