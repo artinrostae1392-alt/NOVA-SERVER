@@ -69,7 +69,9 @@ class ServerService : Service() {
                         if (changed == 0) {
                             call.respondText("""{"error":"User not found"}""", ContentType.Application.Json, HttpStatusCode.NotFound)
                         } else {
-                            call.respondText(JSONObject().put("owner", username).toString(), ContentType.Application.Json)
+                            val token = UUID.randomUUID().toString()
+                            sessions[token] = username
+                            call.respondText(JSONObject().put("owner", username).put("token", token).toString(), ContentType.Application.Json)
                         }
                     }
 
