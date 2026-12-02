@@ -90,7 +90,7 @@ private fun ServerRoot() {
     var reports by remember { mutableStateOf(listOf<String>()) }
     var stats by remember { mutableStateOf(JSONObject()) }
     var versionCode by remember { mutableStateOf("7") }
-    var versionName by remember { mutableStateOf("1.0.1") }
+    var versionName by remember { mutableStateOf("1.0.2") }
     var releaseNotes by remember { mutableStateOf("بهبودها و رفع اشکال‌ها") }
     var apkData by remember { mutableStateOf<String?>(null) }
     var apkLabel by remember { mutableStateOf("انتخاب فایل APK") }
