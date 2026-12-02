@@ -563,6 +563,15 @@ class ServerService : Service() {
                         call.respondText(result.toString(),ContentType.Application.Json)
                     }
 
+                    post("/api/logout") {
+                        val token = call.request.headers["Authorization"]?.removePrefix("Bearer ")
+                        if (!token.isNullOrBlank()) {
+                            sessions.remove(token)
+                            database.writableDatabase.delete("auth_sessions", "token=?", arrayOf(token))
+                        }
+                        call.respondText("""{"loggedOut":true}""", ContentType.Application.Json)
+                    }
+
                     post("/api/register") {
                         val input = JSONObject(call.receiveText())
                         val username = input.optString("username").trim().lowercase()
