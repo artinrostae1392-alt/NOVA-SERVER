@@ -21,15 +21,29 @@ import org.json.JSONObject
 import java.security.SecureRandom
 import javax.crypto.spec.PBEKeySpec
 import java.util.UUID
+import java.io.File
+import android.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.SecretKeyFactory
 
-private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.db", null, 4) {
+private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.db", null, 5) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE users (username TEXT PRIMARY KEY, salt TEXT NOT NULL, password_hash TEXT NOT NULL, is_owner INTEGER NOT NULL DEFAULT 0, banned INTEGER NOT NULL DEFAULT 0, tags TEXT NOT NULL DEFAULT '', tag_colors TEXT NOT NULL DEFAULT '{}', owner_color TEXT NOT NULL DEFAULT '#5546A8')")
         db.execSQL("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, recipient TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL)")
         db.execSQL("CREATE INDEX messages_pair ON messages(sender, recipient, id)")
         db.execSQL("CREATE TABLE reports (id INTEGER PRIMARY KEY AUTOINCREMENT, reporter TEXT NOT NULL, reported TEXT NOT NULL, reason TEXT NOT NULL, details TEXT NOT NULL, created_at INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'open')")
+        db.execSQL("CREATE TABLE chat_groups (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, owner TEXT NOT NULL, created_at INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE group_members (group_id INTEGER NOT NULL, username TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'member', joined_at INTEGER NOT NULL, PRIMARY KEY(group_id,username))")
+        db.execSQL("CREATE TABLE group_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, group_id INTEGER NOT NULL, sender TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL)")
+        db.execSQL("CREATE INDEX group_messages_group ON group_messages(group_id,id)")
+        db.execSQL("CREATE TABLE channels (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', owner TEXT NOT NULL, created_at INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE channel_members (channel_id INTEGER NOT NULL, username TEXT NOT NULL, joined_at INTEGER NOT NULL, PRIMARY KEY(channel_id,username))")
+        db.execSQL("CREATE TABLE channel_posts (id INTEGER PRIMARY KEY AUTOINCREMENT, channel_id INTEGER NOT NULL, sender TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL)")
+        db.execSQL("CREATE INDEX channel_posts_channel ON channel_posts(channel_id,id)")
+        db.execSQL("CREATE TABLE channel_discussion_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, channel_id INTEGER NOT NULL, sender TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE media_files (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, target_type TEXT NOT NULL, target_id TEXT NOT NULL, recipient TEXT NOT NULL DEFAULT '', name TEXT NOT NULL, mime TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL, created_at INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE app_releases (id INTEGER PRIMARY KEY AUTOINCREMENT, version_code INTEGER NOT NULL, version_name TEXT NOT NULL, notes TEXT NOT NULL, apk_path TEXT NOT NULL, created_at INTEGER NOT NULL)")
+        db.execSQL("CREATE INDEX media_target ON media_files(target_type,target_id)")
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
@@ -52,6 +66,12 @@ private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.d
             db.execSQL("CREATE TABLE IF NOT EXISTS channel_posts (id INTEGER PRIMARY KEY AUTOINCREMENT, channel_id INTEGER NOT NULL, sender TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL)")
             db.execSQL("CREATE INDEX IF NOT EXISTS channel_posts_channel ON channel_posts(channel_id,id)")
         }
+        if (oldVersion < 5) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS channel_discussion_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, channel_id INTEGER NOT NULL, sender TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS media_files (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, target_type TEXT NOT NULL, target_id TEXT NOT NULL, recipient TEXT NOT NULL DEFAULT '', name TEXT NOT NULL, mime TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL, created_at INTEGER NOT NULL)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS app_releases (id INTEGER PRIMARY KEY AUTOINCREMENT, version_code INTEGER NOT NULL, version_name TEXT NOT NULL, notes TEXT NOT NULL, apk_path TEXT NOT NULL, created_at INTEGER NOT NULL)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS media_target ON media_files(target_type,target_id)")
+        }
     }
 }
 
@@ -65,10 +85,114 @@ class ServerService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForeground(NOTIFICATION_ID, notification())
         if (engine == null) {
-            engine = embeddedServer(CIO, host = "127.0.0.1", port = PORT) {
+            engine = embeddedServer(CIO, host = "0.0.0.0", port = PORT) {
                 routing {
                     get("/") { call.respondText("""{"name":"NOVA Server","api":"v1"}""", ContentType.Application.Json) }
-                    get("/health") { call.respondText("""{"status":"ok","service":"NOVA-SERVER","version":"0.3.0"}""", ContentType.Application.Json) }
+                    get("/health") { call.respondText("""{"status":"ok","service":"NOVA-SERVER","version":"0.4.0","features":["media","channel-discussions","app-updates"]}""", ContentType.Application.Json) }
+
+                    get("/api/app-update") {
+                        val latest = database.readableDatabase.rawQuery("SELECT version_code,version_name,notes,created_at FROM app_releases ORDER BY version_code DESC LIMIT 1", null)
+                        latest.use { if (!it.moveToFirst()) call.respondText(JSONObject().put("available",false).put("versionCode",1).toString(), ContentType.Application.Json)
+                            else {
+                                val current = call.request.queryParameters["versionCode"]?.toIntOrNull() ?: 1
+                                call.respondText(JSONObject().put("available",it.getInt(0)>current).put("versionCode",it.getInt(0)).put("versionName",it.getString(1)).put("notes",it.getString(2)).put("createdAt",it.getLong(3)).toString(), ContentType.Application.Json)
+                            }
+                        }
+                    }
+
+                    get("/api/app-update/download") {
+                        val latest = database.readableDatabase.rawQuery("SELECT apk_path FROM app_releases ORDER BY version_code DESC LIMIT 1", null)
+                        val path = latest.use { if (it.moveToFirst()) it.getString(0) else "" }
+                        val file = File(path)
+                        if (path.isBlank() || !file.exists()) call.respondText("""{"error":"No release uploaded"}""", ContentType.Application.Json, HttpStatusCode.NotFound)
+                        else { call.response.header(HttpHeaders.ContentDisposition, "attachment; filename=nova-update.apk"); call.respondFile(file) }
+                    }
+
+                    post("/admin/app-update") {
+                        if (!requireOwner(call)) return@post
+                        val input = JSONObject(call.receiveText())
+                        val versionCode = input.optInt("versionCode", 0)
+                        val versionName = input.optString("versionName").trim().take(24)
+                        val notes = input.optString("notes").trim().take(1000)
+                        val encoded = input.optString("apkBase64")
+                        if (versionCode < 2 || versionName.isBlank() || encoded.isBlank() || encoded.length > 110000000) {
+                            call.respondText("""{"error":"Provide versionCode >= 2, versionName and an APK under 80 MB"}""", ContentType.Application.Json, HttpStatusCode.BadRequest)
+                            return@post
+                        }
+                        val bytes = try { Base64.decode(encoded, Base64.DEFAULT) } catch (_: Exception) { byteArrayOf() }
+                        if (bytes.size < 1000 || bytes.size > 80 * 1024 * 1024 || bytes[0] != 0x50.toByte() || bytes[1] != 0x4b.toByte()) {
+                            call.respondText("""{"error":"Invalid APK file or file is too large"}""", ContentType.Application.Json, HttpStatusCode.BadRequest)
+                            return@post
+                        }
+                        val folder = File(filesDir, "releases").apply { mkdirs() }
+                        val apk = File(folder, "nova-$versionCode.apk")
+                        apk.writeBytes(bytes)
+                        val values = android.content.ContentValues().apply { put("version_code",versionCode); put("version_name",versionName); put("notes",notes); put("apk_path",apk.absolutePath); put("created_at",System.currentTimeMillis()) }
+                        database.writableDatabase.insert("app_releases",null,values)
+                        call.respondText(JSONObject().put("uploaded",true).put("versionCode",versionCode).put("versionName",versionName).toString(), ContentType.Application.Json)
+                    }
+
+                    post("/api/media") {
+                        val user = authenticated(call)
+                        if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@post }
+                        val input = JSONObject(call.receiveText())
+                        val targetType = input.optString("targetType").lowercase()
+                        val recipient = input.optString("recipient").trim().lowercase()
+                        val targetId = input.optString("targetId").trim()
+                        val name = input.optString("name").replace(Regex("[^A-Za-z0-9._ -]"), "_").take(80).ifBlank { "attachment" }
+                        val mime = input.optString("mime").lowercase().take(100)
+                        val encoded = input.optString("data")
+                        if (encoded.isBlank() || encoded.length > 14000000 || !(mime.startsWith("image/") || mime.startsWith("video/") || mime.startsWith("audio/"))) {
+                            call.respondText("""{"error":"Choose an image, video or audio file under 10 MB"}""", ContentType.Application.Json, HttpStatusCode.BadRequest); return@post
+                        }
+                        val bytes = try { Base64.decode(encoded, Base64.DEFAULT) } catch (_: Exception) { byteArrayOf() }
+                        if (bytes.isEmpty() || bytes.size > 10 * 1024 * 1024) { call.respondText("""{"error":"File is empty or larger than 10 MB"}""", ContentType.Application.Json, HttpStatusCode.BadRequest); return@post }
+                        val allowed = when (targetType) {
+                            "direct" -> recipient.isNotBlank() && database.readableDatabase.rawQuery("SELECT 1 FROM users WHERE username=? AND banned=0", arrayOf(recipient)).use { it.moveToFirst() }
+                            "group" -> targetId.toLongOrNull()?.let { isGroupMember(it,user) } == true
+                            "channel" -> targetId.toLongOrNull()?.let { id -> database.readableDatabase.rawQuery("SELECT owner FROM channels WHERE id=?",arrayOf(id.toString())).use { it.moveToFirst() && it.getString(0)==user } } == true
+                            "discussion" -> targetId.toLongOrNull()?.let { id -> isChannelMember(id,user) } == true
+                            else -> false
+                        }
+                        if (!allowed) { call.respondText("""{"error":"You do not have permission to send media here"}""", ContentType.Application.Json, HttpStatusCode.Forbidden); return@post }
+                        val folder = File(filesDir,"media").apply { mkdirs() }
+                        val id = System.currentTimeMillis().toString() + "-" + UUID.randomUUID().toString().take(8)
+                        val file = File(folder,id)
+                        file.writeBytes(bytes)
+                        val values = android.content.ContentValues().apply { put("sender",user); put("target_type",targetType); put("target_id",if(targetType=="direct") recipient else targetId); put("recipient",recipient); put("name",name); put("mime",mime); put("path",file.absolutePath); put("size",bytes.size); put("created_at",System.currentTimeMillis()) }
+                        val mediaId = database.writableDatabase.insert("media_files",null,values)
+                        val marker = "[[media:$mediaId]]"
+                        val stamp = System.currentTimeMillis()
+                        when(targetType) {
+                            "direct" -> { val m=android.content.ContentValues().apply { put("sender",user); put("recipient",recipient); put("body",marker); put("created_at",stamp) }; database.writableDatabase.insert("messages",null,m) }
+                            "group" -> { val m=android.content.ContentValues().apply { put("group_id",targetId.toLong()); put("sender",user); put("body",marker); put("created_at",stamp) }; database.writableDatabase.insert("group_messages",null,m) }
+                            "channel" -> { val m=android.content.ContentValues().apply { put("channel_id",targetId.toLong()); put("sender",user); put("body",marker); put("created_at",stamp) }; database.writableDatabase.insert("channel_posts",null,m) }
+                            "discussion" -> { val m=android.content.ContentValues().apply { put("channel_id",targetId.toLong()); put("sender",user); put("body",marker); put("created_at",stamp) }; database.writableDatabase.insert("channel_discussion_messages",null,m) }
+                        }
+                        call.respondText(JSONObject().put("uploaded",true).put("mediaId",mediaId).put("name",name).put("size",bytes.size).toString(),ContentType.Application.Json)
+                    }
+
+                    get("/api/media/{id}") {
+                        val user = authenticated(call)
+                        if (user == null) { call.respondText("""{"error":"Authentication required"}""",ContentType.Application.Json,HttpStatusCode.Unauthorized); return@get }
+                        val id = call.parameters["id"]?.toLongOrNull()
+                        if (id == null) { call.respondText("""{"error":"Invalid media id"}""",ContentType.Application.Json,HttpStatusCode.BadRequest); return@get }
+                        val cursor = database.readableDatabase.rawQuery("SELECT sender,target_type,target_id,recipient,name,mime,path FROM media_files WHERE id=?",arrayOf(id.toString()))
+                        var path=""; var mime="application/octet-stream"; var name="attachment"; var allowed=false
+                        cursor.use { if(it.moveToFirst()) {
+                            val sender=it.getString(0); val type=it.getString(1); val target=it.getString(2); val recipient=it.getString(3)
+                            name=it.getString(4); mime=it.getString(5); path=it.getString(6)
+                            allowed = sender==user || when(type) {
+                                "direct" -> user==recipient
+                                "group" -> target.toLongOrNull()?.let { gid -> isGroupMember(gid,user) } == true
+                                "channel","discussion" -> target.toLongOrNull()?.let { cid -> isChannelMember(cid,user) } == true
+                                else -> false
+                            }
+                        } }
+                        val file=File(path)
+                        if(!allowed || !file.exists()) call.respondText("""{"error":"Media not found or access denied"}""",ContentType.Application.Json,HttpStatusCode.NotFound)
+                        else { call.response.header(HttpHeaders.ContentDisposition,"inline; filename=\"$name\""); call.respondFile(file,ContentType.parse(mime)) }
+                    }
 
                     post("/admin/owner") {
                         val input = JSONObject(call.receiveText())
@@ -259,6 +383,29 @@ class ServerService : Service() {
                         call.respondText(JSONObject().put("joined",inserted!=-1L).toString(),ContentType.Application.Json)
                     }
 
+                    post("/api/channels/{id}/discussion/messages") {
+                        val user=authenticated(call)
+                        if(user==null){call.respondText("""{"error":"Authentication required"}""",ContentType.Application.Json,HttpStatusCode.Unauthorized);return@post}
+                        val id=call.parameters["id"]?.toLongOrNull()
+                        if(id==null||!isChannelMember(id,user)){call.respondText("""{"error":"Join the channel to use its discussion"}""",ContentType.Application.Json,HttpStatusCode.Forbidden);return@post}
+                        val body=JSONObject(call.receiveText()).optString("text").trim()
+                        if(body.isBlank()||body.length>4000){call.respondText("""{"error":"Message must be 1-4000 characters"}""",ContentType.Application.Json,HttpStatusCode.BadRequest);return@post}
+                        val values=android.content.ContentValues().apply{put("channel_id",id);put("sender",user);put("body",body);put("created_at",System.currentTimeMillis())}
+                        database.writableDatabase.insert("channel_discussion_messages",null,values)
+                        call.respondText("""{"sent":true}""",ContentType.Application.Json)
+                    }
+
+                    get("/api/channels/{id}/discussion/messages") {
+                        val user=authenticated(call)
+                        if(user==null){call.respondText("""{"error":"Authentication required"}""",ContentType.Application.Json,HttpStatusCode.Unauthorized);return@get}
+                        val id=call.parameters["id"]?.toLongOrNull()
+                        if(id==null||!isChannelMember(id,user)){call.respondText("""{"error":"Join the channel to view its discussion"}""",ContentType.Application.Json,HttpStatusCode.Forbidden);return@get}
+                        val cursor=database.readableDatabase.rawQuery("SELECT m.id,m.sender,m.body,m.created_at,u.is_owner,u.tags,u.tag_colors,u.owner_color FROM channel_discussion_messages m JOIN users u ON u.username=m.sender WHERE m.channel_id=? ORDER BY m.id DESC LIMIT 100",arrayOf(id.toString()))
+                        val result=JSONArray()
+                        cursor.use{while(it.moveToNext())result.put(JSONObject().put("id",it.getLong(0)).put("from",it.getString(1)).put("text",it.getString(2)).put("time",it.getLong(3)).put("owner",it.getInt(4)==1).put("tags",JSONArray(it.getString(5).split('|').filter{t->t.isNotBlank()})).put("tagColors",JSONObject(it.getString(6))).put("ownerColor",it.getString(7)))}
+                        call.respondText(result.toString(),ContentType.Application.Json)
+                    }
+
                     post("/api/channels/{id}/posts") {
                         val user=authenticated(call)
                         if(user==null){call.respondText("""{"error":"Authentication required"}""",ContentType.Application.Json,HttpStatusCode.Unauthorized);return@post}
@@ -386,6 +533,7 @@ class ServerService : Service() {
     }
 
     private fun isGroupMember(id: Long, username: String): Boolean = database.readableDatabase.rawQuery("SELECT 1 FROM group_members WHERE group_id=? AND username=?", arrayOf(id.toString(),username)).use { it.moveToFirst() }
+    private fun isChannelMember(id: Long, username: String): Boolean = database.readableDatabase.rawQuery("SELECT 1 FROM channel_members WHERE channel_id=? AND username=?", arrayOf(id.toString(),username)).use { it.moveToFirst() }
 
     private fun profile(username: String): JSONObject {
         val cursor = database.readableDatabase.rawQuery("SELECT is_owner,banned,tags,tag_colors,owner_color FROM users WHERE username=?", arrayOf(username))
