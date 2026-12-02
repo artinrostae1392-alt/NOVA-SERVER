@@ -10,70 +10,154 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.Report
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
 
-private val Purple = Color(0xFF7567F8)
+private val Purple = Color(0xFF7867F8)
+private const val API = "http://127.0.0.1:8787"
 
 class MainActivity : ComponentActivity() {
     private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
-        setContent {
-            var running by remember { mutableStateOf(false) }
-            MaterialTheme(colorScheme = darkColorScheme(primary = Purple, background = Color(0xFF0D1020), surface = Color(0xFF171B30))) {
-                Column(Modifier.fillMaxSize().background(Color(0xFF0D1020)).padding(24.dp)) {
-                    Spacer(Modifier.height(24.dp))
-                    Text("NOVA", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
-                    Text("SERVER CONTROL", color = Color(0xFF9BA3BC), fontSize = 12.sp, letterSpacing = 3.sp)
-                    Spacer(Modifier.height(34.dp))
-                    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF171B30)), shape = RoundedCornerShape(22.dp)) {
-                        Column(Modifier.fillMaxWidth().padding(22.dp)) {
-                            Text("Server status", color = Color(0xFF9BA3BC))
-                            Spacer(Modifier.height(12.dp))
-                            Text(if (running) "Running" else "Stopped", color = if (running) Color(0xFF65D6A5) else Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
-                            Spacer(Modifier.height(8.dp))
-                            Text("Local API  •  Port 8787", color = Color(0xFF9BA3BC), fontSize = 13.sp)
-                            Spacer(Modifier.height(22.dp))
-                            Button(onClick = {
-                                val intent = Intent(this@MainActivity, ServerService::class.java)
-                                if (!running) {
-                                    ContextCompat.startForegroundService(this@MainActivity, intent)
-                                    running = true
-                                } else {
-                                    stopService(intent)
-                                    running = false
-                                }
-                            }, modifier = Modifier.fillMaxWidth()) {
-                                Text(if (running) "Stop server" else "Start server")
+        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        setContent { ServerDashboard(this) }
+    }
+}
+
+private suspend fun serverApi(path:String, method:String="GET", body:JSONObject?=null, token:String?=null):String = withContext(Dispatchers.IO) {
+    val c=URL(API+path).openConnection() as HttpURLConnection
+    try {
+        c.requestMethod=method; c.connectTimeout=4000; c.readTimeout=5000
+        c.setRequestProperty("Content-Type","application/json")
+        if(token!=null)c.setRequestProperty("Authorization","Bearer $token")
+        if(body!=null){c.doOutput=true;c.outputStream.use{it.write(body.toString().toByteArray())}}
+        val code=c.responseCode; val stream=if(code in 200..299)c.inputStream else c.errorStream
+        val response=stream?.bufferedReader()?.use{it.readText()}?:"{}"
+        if(code !in 200..299)throw IllegalStateException(JSONObject(response).optString("error","Request failed"))
+        response
+    } finally { c.disconnect() }
+}
+
+@Composable
+private fun ServerDashboard(activity:MainActivity) {
+    var running by remember { mutableStateOf(false) }
+    var tab by remember { mutableIntStateOf(0) }
+    var token by remember { mutableStateOf("") }
+    var ownerName by remember { mutableStateOf("") }
+    var target by remember { mutableStateOf("") }
+    var tag by remember { mutableStateOf("") }
+    var reportList by remember { mutableStateOf(listOf<String>()) }
+    var userList by remember { mutableStateOf(listOf<String>()) }
+    var notice by remember { mutableStateOf("Start the server to manage it.") }
+    var owner by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    val scope= rememberCoroutineScope()
+    val bg=Color(0xFF0B1020); val panel=Color(0xFF171E32); val muted=Color(0xFF9AA6C0)
+
+    MaterialTheme(colorScheme=darkColorScheme(primary=Purple,background=bg,surface=panel)) {
+        Scaffold(containerColor=bg, bottomBar={
+            NavigationBar(containerColor=panel) {
+                NavigationBarItem(tab==0,{tab=0},icon={Icon(Icons.Filled.Dns,null)},label={Text("Server")})
+                NavigationBarItem(tab==1,{tab=1},icon={Icon(Icons.Filled.AdminPanelSettings,null)},label={Text("Owner")})
+                NavigationBarItem(tab==2,{tab=2},icon={Icon(Icons.Filled.Group,null)},label={Text("Users")})
+                NavigationBarItem(tab==3,{tab=3},icon={Icon(Icons.Filled.Report,null)},label={Text("Reports")})
+            }
+        }) { padding ->
+            Column(Modifier.fillMaxSize().background(bg).padding(padding).padding(horizontal=20.dp)) {
+                Spacer(Modifier.height(18.dp))
+                Row(verticalAlignment=Alignment.CenterVertically) {
+                    Box(Modifier.size(44.dp).background(Brush.linearGradient(listOf(Purple,Color(0xFF35C9D7)),),RoundedCornerShape(14.dp)),contentAlignment=Alignment.Center){Text("N",fontSize=25.sp,fontWeight=FontWeight.Black,color=Color.White)}
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)){Text("NOVA SERVER",fontSize=21.sp,fontWeight=FontWeight.Bold,color=Color.White);Text("Control center",fontSize=12.sp,color=muted)}
+                    if(owner) Surface(color=Color(0xFF42366F),shape=RoundedCornerShape(50)){Text("OWNER",modifier=Modifier.padding(horizontal=11.dp,vertical=6.dp),color=Color(0xFFC9BEFF),fontSize=10.sp,fontWeight=FontWeight.Bold)}
+                }
+                Spacer(Modifier.height(22.dp))
+                when(tab) {
+                    0 -> {
+                        Card(colors=CardDefaults.cardColors(containerColor=panel),shape=RoundedCornerShape(24.dp)) {
+                            Column(Modifier.fillMaxWidth().padding(20.dp)) {
+                                Row(verticalAlignment=Alignment.CenterVertically){Box(Modifier.size(10.dp).background(if(running)Color(0xFF51D6A2) else Color(0xFFFFB45C),CircleShape));Spacer(Modifier.width(9.dp));Text(if(running)"SERVER ONLINE" else "SERVER OFFLINE",color=muted,fontSize=12.sp,fontWeight=FontWeight.Bold)}
+                                Spacer(Modifier.height(12.dp));Text(if(running)"Your server is running" else "Your server is ready",fontSize=22.sp,fontWeight=FontWeight.Bold,color=Color.White)
+                                Text("Local API · Port 8787",color=muted,fontSize=13.sp)
+                                Spacer(Modifier.height(20.dp))
+                                Button(onClick={val intent=Intent(activity,ServerService::class.java);if(!running){ContextCompat.startForegroundService(activity,intent);running=true;notice="Server started"}else{activity.stopService(intent);running=false;owner=false;token="";notice="Server stopped"}},modifier=Modifier.fillMaxWidth()) {Text(if(running)"Stop server" else "Start server")}
                             }
                         }
+                        Spacer(Modifier.height(14.dp))
+                        Text("Quick overview",color=Color.White,fontWeight=FontWeight.SemiBold,fontSize=17.sp)
+                        Spacer(Modifier.height(10.dp))
+                        Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                            InfoTile("API","v1",Modifier.weight(1f))
+                            InfoTile("PORT","8787",Modifier.weight(1f))
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        Text("Setup",color=Color.White,fontWeight=FontWeight.SemiBold)
+                        Text("Start the server, then claim the owner account once. Keep this phone powered and connected.",color=muted,fontSize=13.sp)
                     }
-                    Spacer(Modifier.height(20.dp))
-                    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF171B30)), shape = RoundedCornerShape(22.dp)) {
-                        Column(Modifier.fillMaxWidth().padding(20.dp)) {
-                            Text("Health endpoint", color = Color.White, fontWeight = FontWeight.SemiBold)
+                    1 -> {
+                        Text("Owner controls",fontSize=25.sp,fontWeight=FontWeight.Bold,color=Color.White)
+                        Text("The owner manages roles, bans and reports.",color=muted,fontSize=13.sp)
+                        Spacer(Modifier.height(14.dp))
+                        if(!owner) {
+                            OutlinedTextField(ownerName,{ownerName=it},label={Text("Your registered username")},modifier=Modifier.fillMaxWidth())
                             Spacer(Modifier.height(8.dp))
-                            Text("http://127.0.0.1:8787/health", color = Color(0xFF9BA3BC), fontSize = 13.sp)
-                            Spacer(Modifier.height(8.dp))
-                            Text("This first build exposes a basic local status endpoint only. Public internet access, accounts, messaging, database and secure admin controls are not ready yet.", color = Color(0xFF9BA3BC), fontSize = 12.sp)
+                            Button(enabled=running&&!busy&&ownerName.isNotBlank(),onClick={scope.launch{busy=true;try{val r=JSONObject(serverApi("/admin/owner","POST",JSONObject().put("username",ownerName.trim().lowercase())));notice="Owner assigned to @${r.getString("owner")}. Sign in below to manage."; }catch(e:Exception){notice=e.message?:"Could not assign owner"};busy=false}},modifier=Modifier.fillMaxWidth()){Text("Assign first owner")}
+                            Text("One-time setup. Only use this on your own private server before sharing access.",color=muted,fontSize=12.sp)
+                            Divider(Modifier.padding(vertical=12.dp),color=Color(0xFF29324A))
+                            Text("Owner sign-in",color=Color.White,fontWeight=FontWeight.SemiBold)
+                            OutlinedTextField(token,{token=it},label={Text("Owner session token")},modifier=Modifier.fillMaxWidth())
+                            Button(enabled=running&&token.isNotBlank()&&!busy,onClick={scope.launch{busy=true;try{serverApi("/admin/users",token=token);owner=true;notice="Owner access verified"}catch(e:Exception){notice=e.message?:"Access denied"};busy=false}},modifier=Modifier.fillMaxWidth()){Text("Verify owner access")}
+                        } else {
+                            Surface(color=Color(0xFF1E2B3C),shape=RoundedCornerShape(18.dp)){Column(Modifier.fillMaxWidth().padding(16.dp)){Text("Owner privileges active",color=Color(0xFF7DE0B5),fontWeight=FontWeight.Bold);Text("You can assign decorative tags, ban accounts and review reports.",color=muted,fontSize=13.sp)}}
+                            Spacer(Modifier.height(14.dp))
+                            OutlinedTextField(target,{target=it},label={Text("Username to manage")},modifier=Modifier.fillMaxWidth())
+                            OutlinedTextField(tag,{tag=it},label={Text("Decorative tag (no permissions)")},modifier=Modifier.fillMaxWidth())
+                            Button(enabled=target.isNotBlank()&&tag.isNotBlank()&&!busy,onClick={scope.launch{busy=true;try{serverApi("/admin/tags","POST",JSONObject().put("username",target).put("tag",tag),token);notice="Tag added"}catch(e:Exception){notice=e.message?:"Failed"};busy=false}},modifier=Modifier.fillMaxWidth()){Text("Add tag")}
+                            OutlinedButton(enabled=target.isNotBlank()&&!busy,onClick={scope.launch{busy=true;try{serverApi("/admin/ban","POST",JSONObject().put("username",target).put("banned",true),token);notice="User banned"}catch(e:Exception){notice=e.message?:"Failed"};busy=false}},modifier=Modifier.fillMaxWidth()){Text("Ban user")}
+                            OutlinedButton(onClick={owner=false;token=""}){Text("Sign out owner controls")}
                         }
                     }
-                    Spacer(Modifier.weight(1f))
-                    Text("NOVA SERVER • 0.1.0", color = Color(0xFF737C96), modifier = Modifier.align(Alignment.CenterHorizontally), fontSize = 11.sp)
+                    2 -> {
+                        Row(verticalAlignment=Alignment.CenterVertically){Text("Users",fontSize=25.sp,fontWeight=FontWeight.Bold,color=Color.White);Spacer(Modifier.weight(1f));TextButton(onClick={scope.launch{busy=true;try{val a=JSONArray(serverApi("/admin/users",token=token));userList=(0 until a.length()).map{i->val o=a.getJSONObject(i);"${o.getString("username")} · "+if(o.optBoolean("owner"))"OWNER" else if(o.optBoolean("banned"))"BANNED" else "USER"};notice="User list updated"}catch(e:Exception){notice=e.message?:"Failed"};busy=false}}){Text("Refresh")}}
+                        if(!owner) Text("Verify owner access in the Owner tab to view the user list.",color=muted)
+                        LazyColumn(verticalArrangement=Arrangement.spacedBy(8.dp)){items(userList){Surface(color=panel,shape=RoundedCornerShape(14.dp)){Text(it,Modifier.fillMaxWidth().padding(15.dp),color=Color.White)}}}
+                    }
+                    else -> {
+                        Row(verticalAlignment=Alignment.CenterVertically){Text("Reports",fontSize=25.sp,fontWeight=FontWeight.Bold,color=Color.White);Spacer(Modifier.weight(1f));TextButton(onClick={scope.launch{busy=true;try{val a=JSONArray(serverApi("/admin/reports",token=token));reportList=(0 until a.length()).map{i->val o=a.getJSONObject(i);"#${o.getLong("id")} · @${o.getString("reporter")} → @${o.getString("reported")}\n${o.getString("reason")} · ${o.getString("details")}"};notice="Reports updated"}catch(e:Exception){notice=e.message?:"Failed"};busy=false}}){Text("Refresh")}}
+                        if(!owner) Text("Only the owner can view reports.",color=muted)
+                        LazyColumn(verticalArrangement=Arrangement.spacedBy(8.dp)){items(reportList){Surface(color=panel,shape=RoundedCornerShape(14.dp)){Text(it,Modifier.fillMaxWidth().padding(15.dp),color=Color.White,fontSize=13.sp)}}}
+                    }
                 }
+                Spacer(Modifier.height(12.dp));Text(notice,color=muted,fontSize=11.sp,modifier=Modifier.padding(bottom=10.dp))
             }
         }
     }
 }
+
+@Composable private fun InfoTile(label:String,value:String,modifier:Modifier=Modifier){Surface(modifier=modifier,color=Color(0xFF171E32),shape=RoundedCornerShape(18.dp)){Column(Modifier.padding(16.dp)){Text(label,color=Color(0xFF9AA6C0),fontSize=11.sp);Text(value,color=Color.White,fontSize=21.sp,fontWeight=FontWeight.Bold)}}}
