@@ -37,6 +37,9 @@ import java.io.File
 import java.io.FileInputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import java.net.NetworkInterface
+import java.net.Inet4Address
+import java.util.Collections
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -80,6 +83,14 @@ private suspend fun serverRequest(path: String, method: String = "GET", body: JS
 private fun ServerRoot() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val localServerAddress = remember {
+        try {
+            Collections.list(NetworkInterface.getNetworkInterfaces())
+                .flatMap { Collections.list(it.inetAddresses) }
+                .firstOrNull { it is Inet4Address && !it.isLoopbackAddress && it.isSiteLocalAddress }
+                ?.hostAddress ?: "IP پیدا نشد"
+        } catch (_: Exception) { "IP پیدا نشد" }
+    }
     var running by remember { mutableStateOf(false) }
     var tab by remember { mutableIntStateOf(0) }
     var token by remember { mutableStateOf<String?>(null) }
@@ -226,7 +237,7 @@ private fun ServerRoot() {
                                         }
                                         Spacer(Modifier.height(12.dp))
                                         Text(if (running) "سرور NOVA روشن است" else "سرور NOVA خاموش است", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 22.sp)
-                                        Text("درگاه ارتباطی 8787 · شبکه محلی همین دستگاه", color = Color(0xFFB6CECE), fontSize = 12.sp)
+                                        Text("نشانی اتصال: http://" + localServerAddress + ":8787", color = Color(0xFFB6CECE), fontSize = 12.sp)
                                         Spacer(Modifier.height(18.dp))
                                         Button(
                                             onClick = {
@@ -276,7 +287,7 @@ private fun ServerRoot() {
                                 Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
                                     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Text("پشتیبان‌گیری از اطلاعات", color = ServerInk, fontWeight = FontWeight.Bold)
-                                        Text("یک فایل ZIP شامل حساب‌ها، پیام‌ها، گروه‌ها، کانال‌ها، فایل‌های رسانه‌ای و نسخه‌های منتشرشده می‌سازد. برای گرفتن نسخه سالم، سرور هنگام تهیه پشتیبان موقتاً متوقف می‌شود.", color = ServerMuted, fontSize = 11.sp)
+                                        Text("یک فایل ZIP شامل حساب‌ها، پیام‌ها، گروه‌ها، کانال‌ها، فایل‌های رسانه‌ای و نسخه‌های منتشرشده می‌سازد. سرور موقتاً متوقف می‌شود. این فایل خصوصی است؛ آن را در اختیار دیگران قرار نده.", color = ServerMuted, fontSize = 11.sp)
                                         Button(onClick = { backupPicker.launch("NOVA-server-backup.zip") }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(13.dp)) {
                                             Icon(Icons.Filled.Backup, null); Spacer(Modifier.width(8.dp)); Text("ساخت و ذخیره نسخه پشتیبان")
                                         }
