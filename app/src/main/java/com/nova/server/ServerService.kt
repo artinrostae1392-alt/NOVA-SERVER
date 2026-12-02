@@ -74,6 +74,7 @@ class ServerService : Service() {
                     }
 
                     get("/admin/users") {
+                        if (!requireOwner(call)) return@get
                         val cursor = database.readableDatabase.rawQuery("SELECT username,is_owner,banned,tags FROM users ORDER BY username", null)
                         val result = JSONArray()
                         cursor.use {
@@ -85,6 +86,7 @@ class ServerService : Service() {
                     }
 
                     post("/admin/tags") {
+                        if (!requireOwner(call)) return@post
                         val input = JSONObject(call.receiveText())
                         val username = input.optString("username").trim().lowercase()
                         val tag = input.optString("tag").trim().take(18)
@@ -105,6 +107,7 @@ class ServerService : Service() {
                     }
 
                     post("/admin/ban") {
+                        if (!requireOwner(call)) return@post
                         val input = JSONObject(call.receiveText())
                         val username = input.optString("username").trim().lowercase()
                         val banned = input.optBoolean("banned", true)
@@ -123,6 +126,7 @@ class ServerService : Service() {
                     }
 
                     get("/admin/reports") {
+                        if (!requireOwner(call)) return@get
                         val cursor = database.readableDatabase.rawQuery("SELECT id,reporter,reported,reason,details,created_at,status FROM reports ORDER BY id DESC LIMIT 200", null)
                         val result = JSONArray()
                         cursor.use { while (it.moveToNext()) result.put(JSONObject().put("id",it.getLong(0)).put("reporter",it.getString(1)).put("reported",it.getString(2)).put("reason",it.getString(3)).put("details",it.getString(4)).put("time",it.getLong(5)).put("status",it.getString(6))) }
@@ -166,6 +170,16 @@ class ServerService : Service() {
                         }
                         val token = UUID.randomUUID().toString(); sessions[token] = username
                         call.respondText(profile(username).put("token", token).toString(), ContentType.Application.Json)
+                    }
+
+                    get("/api/profile") {
+                        val username = call.request.queryParameters["username"]?.trim()?.lowercase().orEmpty()
+                        if (username.isBlank()) { call.respondText("""{"error":"Username required"}""", ContentType.Application.Json, HttpStatusCode.BadRequest); return@get }
+                        val cursor = database.readableDatabase.rawQuery("SELECT is_owner,banned,tags FROM users WHERE username=?", arrayOf(username))
+                        cursor.use {
+                            if (!it.moveToFirst()) call.respondText("""{"error":"User not found"}""", ContentType.Application.Json, HttpStatusCode.NotFound)
+                            else call.respondText(JSONObject().put("username",username).put("owner",it.getInt(0)==1).put("banned",it.getInt(1)==1).put("tags",JSONArray(it.getString(2).split('|').filter { tag -> tag.isNotBlank() })).toString(), ContentType.Application.Json)
+                        }
                     }
 
                     post("/api/reports") {
@@ -218,6 +232,13 @@ class ServerService : Service() {
         val cursor = database.readableDatabase.rawQuery("SELECT is_owner,banned,tags FROM users WHERE username=?", arrayOf(username))
         cursor.use { if (it.moveToFirst()) return JSONObject().put("username", username).put("owner", it.getInt(0) == 1).put("banned", it.getInt(1) == 1).put("tags", JSONArray(it.getString(2).split('|').filter { tag -> tag.isNotBlank() })) }
         return JSONObject().put("username", username).put("owner", false).put("tags", JSONArray())
+    }
+
+    private fun requireOwner(call: ApplicationCall): Boolean {
+        val username = authenticated(call)
+        val owner = username != null && database.readableDatabase.rawQuery("SELECT is_owner FROM users WHERE username=?", arrayOf(username)).use { it.moveToFirst() && it.getInt(0) == 1 }
+        if (!owner) call.respondText("""{"error":"Owner permission required"}""", ContentType.Application.Json, HttpStatusCode.Forbidden)
+        return owner
     }
 
     private fun authenticated(call: ApplicationCall): String? {
