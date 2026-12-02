@@ -185,10 +185,29 @@ class ServerService : Service() {
                         val marker = "[[media:$mediaId]]"
                         val stamp = System.currentTimeMillis()
                         when(targetType) {
-                            "direct" -> { val m=android.content.ContentValues().apply { put("sender",user); put("recipient",recipient); put("body",marker); put("created_at",stamp) }; database.writableDatabase.insert("messages",null,m) }
-                            "group" -> { val m=android.content.ContentValues().apply { put("group_id",targetId.toLong()); put("sender",user); put("body",marker); put("created_at",stamp) }; database.writableDatabase.insert("group_messages",null,m) }
-                            "channel" -> { val m=android.content.ContentValues().apply { put("channel_id",targetId.toLong()); put("sender",user); put("body",marker); put("created_at",stamp) }; database.writableDatabase.insert("channel_posts",null,m) }
-                            "discussion" -> { val m=android.content.ContentValues().apply { put("channel_id",targetId.toLong()); put("sender",user); put("body",marker); put("created_at",stamp) }; database.writableDatabase.insert("channel_discussion_messages",null,m) }
+                            "direct" -> {
+                                val m=android.content.ContentValues().apply { put("sender",user); put("recipient",recipient); put("body",marker); put("created_at",stamp) }
+                                database.writableDatabase.insert("messages",null,m)
+                                notifyLive(recipient,"message"); notifyLive(user,"message")
+                            }
+                            "group" -> {
+                                val groupId=targetId.toLong()
+                                val m=android.content.ContentValues().apply { put("group_id",groupId); put("sender",user); put("body",marker); put("created_at",stamp) }
+                                database.writableDatabase.insert("group_messages",null,m)
+                                notifyGroupMembers(groupId,"group_message")
+                            }
+                            "channel" -> {
+                                val channelId=targetId.toLong()
+                                val m=android.content.ContentValues().apply { put("channel_id",channelId); put("sender",user); put("body",marker); put("created_at",stamp) }
+                                database.writableDatabase.insert("channel_posts",null,m)
+                                notifyChannelMembers(channelId,"channel_post")
+                            }
+                            "discussion" -> {
+                                val channelId=targetId.toLong()
+                                val m=android.content.ContentValues().apply { put("channel_id",channelId); put("sender",user); put("body",marker); put("created_at",stamp) }
+                                database.writableDatabase.insert("channel_discussion_messages",null,m)
+                                notifyChannelMembers(channelId,"discussion_message")
+                            }
                         }
                         call.respondText(JSONObject().put("uploaded",true).put("mediaId",mediaId).put("name",name).put("size",bytes.size).toString(),ContentType.Application.Json)
                     }
@@ -377,6 +396,7 @@ class ServerService : Service() {
                         if (body.isBlank() || body.length>4000) { call.respondText("""{"error":"Message must be 1-4000 characters"}""", ContentType.Application.Json, HttpStatusCode.BadRequest); return@post }
                         val values = android.content.ContentValues().apply { put("group_id",id); put("sender",user); put("body",body); put("created_at",System.currentTimeMillis()) }
                         database.writableDatabase.insert("group_messages",null,values)
+                        notifyGroupMembers(id,"group_message")
                         call.respondText("""{"sent":true}""",ContentType.Application.Json)
                     }
 
@@ -431,6 +451,7 @@ class ServerService : Service() {
                         if(body.isBlank()||body.length>4000){call.respondText("""{"error":"Message must be 1-4000 characters"}""",ContentType.Application.Json,HttpStatusCode.BadRequest);return@post}
                         val values=android.content.ContentValues().apply{put("channel_id",id);put("sender",user);put("body",body);put("created_at",System.currentTimeMillis())}
                         database.writableDatabase.insert("channel_discussion_messages",null,values)
+                        notifyChannelMembers(id,"discussion_message")
                         call.respondText("""{"sent":true}""",ContentType.Application.Json)
                     }
 
@@ -456,6 +477,7 @@ class ServerService : Service() {
                         if(body.isBlank()||body.length>4000){call.respondText("""{"error":"Post must be 1-4000 characters"}""",ContentType.Application.Json,HttpStatusCode.BadRequest);return@post}
                         val values=android.content.ContentValues().apply{put("channel_id",id);put("sender",user);put("body",body);put("created_at",System.currentTimeMillis())}
                         database.writableDatabase.insert("channel_posts",null,values)
+                        notifyChannelMembers(id,"channel_post")
                         call.respondText("""{"published":true}""",ContentType.Application.Json)
                     }
 
@@ -592,6 +614,20 @@ class ServerService : Service() {
     private fun normalizeColor(raw: String): String {
         val value = raw.trim().uppercase()
         return if (value.matches(Regex("#[0-9A-F]{6}"))) value else "#4CC9D8"
+    }
+
+    private suspend fun notifyGroupMembers(groupId: Long, type: String) {
+        val cursor = database.readableDatabase.rawQuery("SELECT username FROM group_members WHERE group_id=?", arrayOf(groupId.toString()))
+        val members = mutableListOf<String>()
+        cursor.use { while (it.moveToNext()) members.add(it.getString(0)) }
+        members.forEach { notifyLive(it,type) }
+    }
+
+    private suspend fun notifyChannelMembers(channelId: Long, type: String) {
+        val cursor = database.readableDatabase.rawQuery("SELECT username FROM channel_members WHERE channel_id=?", arrayOf(channelId.toString()))
+        val members = mutableListOf<String>()
+        cursor.use { while (it.moveToNext()) members.add(it.getString(0)) }
+        members.forEach { notifyLive(it,type) }
     }
 
     private suspend fun notifyLive(username: String, type: String) {
