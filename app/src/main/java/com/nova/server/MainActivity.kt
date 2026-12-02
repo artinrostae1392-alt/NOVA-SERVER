@@ -5,6 +5,10 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.net.Uri
+import android.util.Base64
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.compose.ui.platform.LocalContext
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -53,7 +57,7 @@ class MainActivity : ComponentActivity() {
 private suspend fun serverApi(path:String, method:String="GET", body:JSONObject?=null, token:String?=null):String = withContext(Dispatchers.IO) {
     val c=URL(API+path).openConnection() as HttpURLConnection
     try {
-        c.requestMethod=method; c.connectTimeout=4000; c.readTimeout=5000
+        c.requestMethod=method; c.connectTimeout=10000; c.readTimeout=120000
         c.setRequestProperty("Content-Type","application/json")
         if(token!=null)c.setRequestProperty("Authorization","Bearer $token")
         if(body!=null){c.doOutput=true;c.outputStream.use{it.write(body.toString().toByteArray())}}
@@ -79,6 +83,21 @@ private fun ServerDashboard(activity:MainActivity) {
     var notice by remember { mutableStateOf("Start the server to manage it.") }
     var owner by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
+    var releaseVersionCode by remember { mutableStateOf("3") }
+    var releaseVersionName by remember { mutableStateOf("0.5.0") }
+    var releaseNotes by remember { mutableStateOf("Performance, media sharing and channel discussions.") }
+    var releaseApk by remember { mutableStateOf<String?>(null) }
+    var releaseFileName by remember { mutableStateOf("") }
+    val context=LocalContext.current
+    val apkPicker=rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if(uri!=null) {
+            try {
+                val bytes=context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: byteArrayOf()
+                if(bytes.size>80*1024*1024 || bytes.size<1000) { notice="APK must be under 80 MB"; releaseApk=null }
+                else { releaseApk=Base64.encodeToString(bytes,Base64.NO_WRAP); releaseFileName="APK selected · ${bytes.size/1024/1024} MB"; notice="APK ready to upload" }
+            } catch(e:Exception) { notice=e.message?:"Could not read APK"; releaseApk=null }
+        }
+    }
     val scope= rememberCoroutineScope()
     val bg=Color(0xFF0B1020); val panel=Color(0xFF171E32); val muted=Color(0xFF9AA6C0)
 
@@ -106,7 +125,7 @@ private fun ServerDashboard(activity:MainActivity) {
                             Column(Modifier.fillMaxWidth().padding(20.dp)) {
                                 Row(verticalAlignment=Alignment.CenterVertically){Box(Modifier.size(10.dp).background(if(running)Color(0xFF51D6A2) else Color(0xFFFFB45C),CircleShape));Spacer(Modifier.width(9.dp));Text(if(running)"SERVER ONLINE" else "SERVER OFFLINE",color=muted,fontSize=12.sp,fontWeight=FontWeight.Bold)}
                                 Spacer(Modifier.height(12.dp));Text(if(running)"Your server is running" else "Your server is ready",fontSize=22.sp,fontWeight=FontWeight.Bold,color=Color.White)
-                                Text("Local API · Port 8787",color=muted,fontSize=13.sp)
+                                Text("Network API · Port 8787 (same Wi-Fi)",color=muted,fontSize=13.sp)
                                 Spacer(Modifier.height(20.dp))
                                 Button(onClick={val intent=Intent(activity,ServerService::class.java);if(!running){ContextCompat.startForegroundService(activity,intent);running=true;notice="Server started"}else{activity.stopService(intent);running=false;owner=false;token="";notice="Server stopped"}},modifier=Modifier.fillMaxWidth()) {Text(if(running)"Stop server" else "Start server")}
                             }
@@ -146,6 +165,14 @@ private fun ServerDashboard(activity:MainActivity) {
                             ColorChoices(ownerColor) { ownerColor=it }
                             Button(enabled=!busy,onClick={scope.launch{busy=true;try{serverApi("/admin/owner-color","POST",JSONObject().put("color",ownerColor),token);notice="Owner badge color updated"}catch(e:Exception){notice=e.message?:"Failed"};busy=false}},modifier=Modifier.fillMaxWidth()){Text("Save owner color")}
                             OutlinedButton(enabled=target.isNotBlank()&&!busy,onClick={scope.launch{busy=true;try{serverApi("/admin/ban","POST",JSONObject().put("username",target).put("banned",true),token);notice="User banned"}catch(e:Exception){notice=e.message?:"Failed"};busy=false}},modifier=Modifier.fillMaxWidth()){Text("Ban user")}
+                            Divider(Modifier.padding(vertical=12.dp),color=Color(0xFF29324A))
+                            Text("Publish NOVA update",color=Color.White,fontWeight=FontWeight.Bold)
+                            Text("Select a newer NOVA APK. Users can check and install it from NOVA Settings.",color=muted,fontSize=12.sp)
+                            OutlinedTextField(releaseVersionCode,{releaseVersionCode=it},label={Text("Version code (must increase)")},singleLine=true,modifier=Modifier.fillMaxWidth())
+                            OutlinedTextField(releaseVersionName,{releaseVersionName=it},label={Text("Version name")},singleLine=true,modifier=Modifier.fillMaxWidth())
+                            OutlinedTextField(releaseNotes,{releaseNotes=it},label={Text("Release notes")},modifier=Modifier.fillMaxWidth())
+                            OutlinedButton(onClick={apkPicker.launch("*/*")},modifier=Modifier.fillMaxWidth()){Text(if(releaseApk==null)"Choose NOVA APK" else releaseFileName)}
+                            Button(enabled=owner&&!busy&&releaseApk!=null&&releaseVersionCode.toIntOrNull()!=null,onClick={scope.launch{busy=true;try{val result=JSONObject(serverApi("/admin/app-update","POST",JSONObject().put("versionCode",releaseVersionCode.toInt()).put("versionName",releaseVersionName).put("notes",releaseNotes).put("apkBase64",releaseApk),token));notice="Published NOVA ${result.optString("versionName")}";releaseApk=null;releaseFileName=""}catch(e:Exception){notice=e.message?:"Could not publish update"};busy=false}},modifier=Modifier.fillMaxWidth()){Text("Publish update to all NOVA users")}
                             OutlinedButton(onClick={owner=false;token=""}){Text("Sign out owner controls")}
                         }
                     }
