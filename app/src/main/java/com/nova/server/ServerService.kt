@@ -22,6 +22,7 @@ import io.ktor.http.*
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.SecureRandom
+import java.security.MessageDigest
 import javax.crypto.spec.PBEKeySpec
 import java.util.UUID
 import java.io.File
@@ -165,11 +166,15 @@ class ServerService : Service() {
                     }
 
                     get("/api/app-update") {
-                        val latest = database.readableDatabase.rawQuery("SELECT version_code,version_name,notes,created_at FROM app_releases ORDER BY version_code DESC LIMIT 1", null)
-                        latest.use { if (!it.moveToFirst()) call.respondText(JSONObject().put("available",false).put("versionCode",1).toString(), ContentType.Application.Json)
-                            else {
+                        val latest = database.readableDatabase.rawQuery("SELECT version_code,version_name,notes,created_at,apk_path FROM app_releases ORDER BY version_code DESC LIMIT 1", null)
+                        latest.use {
+                            if (!it.moveToFirst()) {
+                                call.respondText(JSONObject().put("available",false).put("versionCode",1).toString(), ContentType.Application.Json)
+                            } else {
                                 val current = call.request.queryParameters["versionCode"]?.toIntOrNull() ?: 1
-                                call.respondText(JSONObject().put("available",it.getInt(0)>current).put("versionCode",it.getInt(0)).put("versionName",it.getString(1)).put("notes",it.getString(2)).put("createdAt",it.getLong(3)).toString(), ContentType.Application.Json)
+                                val apk = File(it.getString(4))
+                                val hash = if (apk.isFile) sha256(apk) else ""
+                                call.respondText(JSONObject().put("available",it.getInt(0)>current).put("versionCode",it.getInt(0)).put("versionName",it.getString(1)).put("notes",it.getString(2)).put("createdAt",it.getLong(3)).put("sha256",hash).toString(), ContentType.Application.Json)
                             }
                         }
                     }
@@ -198,12 +203,30 @@ class ServerService : Service() {
                             call.respondText("""{"error":"Invalid APK file or file is too large"}""", ContentType.Application.Json, HttpStatusCode.BadRequest)
                             return@post
                         }
+                        val latestCode = database.readableDatabase.rawQuery("SELECT MAX(version_code) FROM app_releases", null).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+                        if (versionCode <= latestCode) {
+                            call.respondText("""{"error":"Version code must be greater than the currently published version"}""", ContentType.Application.Json, HttpStatusCode.Conflict)
+                            return@post
+                        }
                         val folder = File(filesDir, "releases").apply { mkdirs() }
-                        val apk = File(folder, "nova-$versionCode.apk")
-                        apk.writeBytes(bytes)
-                        val values = android.content.ContentValues().apply { put("version_code",versionCode); put("version_name",versionName); put("notes",notes); put("apk_path",apk.absolutePath); put("created_at",System.currentTimeMillis()) }
-                        database.writableDatabase.insert("app_releases",null,values)
-                        call.respondText(JSONObject().put("uploaded",true).put("versionCode",versionCode).put("versionName",versionName).toString(), ContentType.Application.Json)
+                        val candidate = File(folder, "nova-$versionCode-check.apk")
+                        candidate.writeBytes(bytes)
+                        try {
+                            @Suppress("DEPRECATION")
+                            val archive = packageManager.getPackageArchiveInfo(candidate.absolutePath, 0)
+                            if (archive == null || archive.packageName != "com.nova.messenger" || archive.versionCode != versionCode) {
+                                call.respondText("""{"error":"APK package name or version code does not match NOVA Messenger"}""", ContentType.Application.Json, HttpStatusCode.BadRequest)
+                                return@post
+                            }
+                            val apk = File(folder, "nova-$versionCode.apk")
+                            if (apk.exists()) apk.delete()
+                            if (!candidate.renameTo(apk)) throw IllegalStateException("Could not save uploaded APK")
+                            val values = android.content.ContentValues().apply { put("version_code",versionCode); put("version_name",versionName); put("notes",notes); put("apk_path",apk.absolutePath); put("created_at",System.currentTimeMillis()) }
+                            database.writableDatabase.insert("app_releases",null,values)
+                            call.respondText(JSONObject().put("uploaded",true).put("versionCode",versionCode).put("versionName",versionName).put("sha256",sha256(apk)).toString(), ContentType.Application.Json)
+                        } finally {
+                            if (candidate.exists()) candidate.delete()
+                        }
                     }
 
                     post("/api/media") {
@@ -744,6 +767,19 @@ class ServerService : Service() {
         val owner = username != null && database.readableDatabase.rawQuery("SELECT is_owner FROM users WHERE username=?", arrayOf(username)).use { it.moveToFirst() && it.getInt(0) == 1 }
         if (!owner) call.respondText("""{"error":"Owner permission required"}""", ContentType.Application.Json, HttpStatusCode.Forbidden)
         return owner
+    }
+
+    private fun sha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(8192)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     private fun normalizeColor(raw: String): String {
