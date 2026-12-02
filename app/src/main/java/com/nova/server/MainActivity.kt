@@ -198,7 +198,7 @@ private fun ServerDashboard(activity:MainActivity) {
     }
 }
 
-@Composable private fun InfoTile(label:String,value:String,modifier:Modifier=Modifier){Surface(modifier=modifier,color=Color(0xFFFFFFFF),shape=RoundedCornerShape(18.dp)){Column(Modifier.padding(16.dp)){Text(label,color=Color(0xFF9AA6C0),fontSize=11.sp);Text(value,color=Color.White,fontSize=21.sp,fontWeight=FontWeight.Bold)}}}
+@Composable private fun InfoTile(label:String,value:String,modifier:Modifier=Modifier){Surface(modifier=modifier,color=Color(0xFFFFFFFF),shape=RoundedCornerShape(18.dp)){Column(Modifier.padding(16.dp)){Text(label,color=Color(0xFF64748B),fontSize=11.sp);Text(value,color=Color.White,fontSize=21.sp,fontWeight=FontWeight.Bold)}}}
 
 
 @Composable
@@ -210,5 +210,5 @@ private fun ColorChoices(selected:String,onSelect:(String)->Unit) {
             Surface(onClick={onSelect(hex)},shape=CircleShape,color=color,modifier=Modifier.size(29.dp),border=if(selected.equals(hex,true)) androidx.compose.foundation.BorderStroke(3.dp,Color.White) else null) {}
         }
     }
-    Text("Selected: $selected",color=Color(0xFF9AA6C0),fontSize=11.sp)
+    Text("انتخاب‌شده: $selected",color=Color(0xFF9AA6C0),fontSize=11.sp)
 }
