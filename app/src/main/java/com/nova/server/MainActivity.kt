@@ -72,6 +72,8 @@ private fun ServerDashboard(activity:MainActivity) {
     var ownerName by remember { mutableStateOf("") }
     var target by remember { mutableStateOf("") }
     var tag by remember { mutableStateOf("") }
+    var tagColor by remember { mutableStateOf("#4CC9D8") }
+    var ownerColor by remember { mutableStateOf("#5546A8") }
     var reportList by remember { mutableStateOf(listOf<String>()) }
     var userList by remember { mutableStateOf(listOf<String>()) }
     var notice by remember { mutableStateOf("Start the server to manage it.") }
@@ -136,7 +138,13 @@ private fun ServerDashboard(activity:MainActivity) {
                             Spacer(Modifier.height(14.dp))
                             OutlinedTextField(target,{target=it},label={Text("Username to manage")},modifier=Modifier.fillMaxWidth())
                             OutlinedTextField(tag,{tag=it},label={Text("Decorative tag (no permissions)")},modifier=Modifier.fillMaxWidth())
-                            Button(enabled=target.isNotBlank()&&tag.isNotBlank()&&!busy,onClick={scope.launch{busy=true;try{serverApi("/admin/tags","POST",JSONObject().put("username",target).put("tag",tag),token);notice="Tag added"}catch(e:Exception){notice=e.message?:"Failed"};busy=false}},modifier=Modifier.fillMaxWidth()){Text("Add tag")}
+                            Text("Tag color",color=Color.White,fontWeight=FontWeight.SemiBold)
+                            ColorChoices(tagColor) { tagColor=it }
+                            Button(enabled=target.isNotBlank()&&tag.isNotBlank()&&!busy,onClick={scope.launch{busy=true;try{serverApi("/admin/tags","POST",JSONObject().put("username",target).put("tag",tag).put("color",tagColor),token);notice="Colored tag added"}catch(e:Exception){notice=e.message?:"Failed"};busy=false}},modifier=Modifier.fillMaxWidth()){Text("Add colored tag")}
+                            Divider(Modifier.padding(vertical=12.dp),color=Color(0xFF29324A))
+                            Text("Your OWNER badge color",color=Color.White,fontWeight=FontWeight.SemiBold)
+                            ColorChoices(ownerColor) { ownerColor=it }
+                            Button(enabled=!busy,onClick={scope.launch{busy=true;try{serverApi("/admin/owner-color","POST",JSONObject().put("color",ownerColor),token);notice="Owner badge color updated"}catch(e:Exception){notice=e.message?:"Failed"};busy=false}},modifier=Modifier.fillMaxWidth()){Text("Save owner color")}
                             OutlinedButton(enabled=target.isNotBlank()&&!busy,onClick={scope.launch{busy=true;try{serverApi("/admin/ban","POST",JSONObject().put("username",target).put("banned",true),token);notice="User banned"}catch(e:Exception){notice=e.message?:"Failed"};busy=false}},modifier=Modifier.fillMaxWidth()){Text("Ban user")}
                             OutlinedButton(onClick={owner=false;token=""}){Text("Sign out owner controls")}
                         }
@@ -159,3 +167,16 @@ private fun ServerDashboard(activity:MainActivity) {
 }
 
 @Composable private fun InfoTile(label:String,value:String,modifier:Modifier=Modifier){Surface(modifier=modifier,color=Color(0xFF171E32),shape=RoundedCornerShape(18.dp)){Column(Modifier.padding(16.dp)){Text(label,color=Color(0xFF9AA6C0),fontSize=11.sp);Text(value,color=Color.White,fontSize=21.sp,fontWeight=FontWeight.Bold)}}}
+
+
+@Composable
+private fun ColorChoices(selected:String,onSelect:(String)->Unit) {
+    val colors=listOf("#5546A8","#E64C72","#E89B35","#28A879","#269BCB","#4CC9D8","#F0C64A","#E7EAF2")
+    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(9.dp),verticalAlignment=Alignment.CenterVertically) {
+        colors.forEach { hex ->
+            val color=Color(android.graphics.Color.parseColor(hex))
+            Surface(onClick={onSelect(hex)},shape=CircleShape,color=color,modifier=Modifier.size(29.dp),border=if(selected.equals(hex,true)) androidx.compose.foundation.BorderStroke(3.dp,Color.White) else null) {}
+        }
+    }
+    Text("Selected: $selected",color=Color(0xFF9AA6C0),fontSize=11.sp)
+}
