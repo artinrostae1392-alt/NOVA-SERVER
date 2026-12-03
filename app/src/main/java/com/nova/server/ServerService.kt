@@ -392,7 +392,7 @@ class ServerService : Service() {
                         val mime = input.optString("mime").lowercase().take(100)
                         val mediaFeature = when {
                             mime.startsWith("image/") -> "photo_sharing"
-                            mime.startsWith("audio/") -> "voice_messages"
+                            mime.startsWith("audio/") && name.startsWith("nova_voice_") -> "voice_messages"
                             else -> "file_sharing"
                         }
                         val mediaMessage = when (mediaFeature) {
@@ -402,8 +402,8 @@ class ServerService : Service() {
                         }
                         if (!allowFeature(call, mediaFeature, mediaMessage)) return@post
                         val encoded = input.optString("data")
-                        if (encoded.isBlank() || encoded.length > 14000000 || !(mime.startsWith("image/") || mime.startsWith("video/") || mime.startsWith("audio/"))) {
-                            call.respondText("""{"error":"Choose an image, video or audio file under 10 MB"}""", ContentType.Application.Json, HttpStatusCode.BadRequest); return@post
+                        if (encoded.isBlank() || encoded.length > 14000000 || mime.isBlank()) {
+                            call.respondText("""{"error":"Choose a file under 10 MB"}""", ContentType.Application.Json, HttpStatusCode.BadRequest); return@post
                         }
                         val bytes = try { Base64.decode(encoded, Base64.DEFAULT) } catch (_: Exception) { byteArrayOf() }
                         if (bytes.isEmpty() || bytes.size > 10 * 1024 * 1024) { call.respondText("""{"error":"File is empty or larger than 10 MB"}""", ContentType.Application.Json, HttpStatusCode.BadRequest); return@post }
