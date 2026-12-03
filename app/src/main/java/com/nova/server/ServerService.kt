@@ -30,7 +30,7 @@ import android.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.SecretKeyFactory
 
-private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.db", null, 10) {
+private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.db", null, 11) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE users (username TEXT PRIMARY KEY, salt TEXT NOT NULL, password_hash TEXT NOT NULL, is_owner INTEGER NOT NULL DEFAULT 0, banned INTEGER NOT NULL DEFAULT 0, tags TEXT NOT NULL DEFAULT '', tag_colors TEXT NOT NULL DEFAULT '{}', owner_color TEXT NOT NULL DEFAULT '#5546A8', display_name TEXT NOT NULL DEFAULT '', phone_number TEXT NOT NULL DEFAULT '')")
         db.execSQL("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, recipient TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL)")
@@ -55,6 +55,8 @@ private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.d
         db.execSQL("CREATE TABLE message_hides (username TEXT NOT NULL, message_type TEXT NOT NULL, message_id INTEGER NOT NULL, PRIMARY KEY(username,message_type,message_id))")
         db.execSQL("CREATE TABLE conversation_hides (username TEXT NOT NULL, peer TEXT NOT NULL, hidden_at INTEGER NOT NULL, PRIMARY KEY(username,peer))")
         db.execSQL("CREATE TABLE saved_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL, sender TEXT NOT NULL, body TEXT NOT NULL, original_time INTEGER NOT NULL, source_type TEXT NOT NULL, source_id TEXT NOT NULL, saved_at INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE support_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, recipient TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL)")
+        db.execSQL("CREATE INDEX support_messages_recipient ON support_messages(recipient,id)")
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
@@ -219,6 +221,50 @@ class ServerService : Service() {
                     }
                     get("/") { call.respondText("""{"name":"NOVA Server","api":"v1"}""", ContentType.Application.Json) }
                     get("/health") { call.respondText("""{"status":"ok","service":"NOVA-SERVER","version":"0.5.0","features":["media","channel-discussions","app-updates"]}""", ContentType.Application.Json) }
+
+                    get("/api/support/messages") {
+                        val user = authenticated(call)
+                        if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@get }
+                        val cursor = database.readableDatabase.rawQuery("SELECT id,body,created_at FROM support_messages WHERE recipient=? ORDER BY id DESC LIMIT 100", arrayOf(user))
+                        val result = JSONArray()
+                        cursor.use { while (it.moveToNext()) result.put(JSONObject().put("id",it.getLong(0)).put("from","official_support").put("fromName","پشتیبانی رسمی").put("verified",true).put("text",it.getString(1)).put("time",it.getLong(2))) }
+                        call.respondText(result.toString(), ContentType.Application.Json)
+                    }
+
+                    post("/admin/support-message") {
+                        if (!requireOwner(call)) return@post
+                        val input = JSONObject(call.receiveText())
+                        val recipient = input.optString("recipient","*").trim().lowercase()
+                        val body = input.optString("text").trim()
+                        if (body.isBlank() || body.length > 4000) {
+                            call.respondText("""{"error":"Message is required; max 4000 characters"}""", ContentType.Application.Json, HttpStatusCode.BadRequest)
+                            return@post
+                        }
+                        val recipients = if (recipient == "*" || recipient == "all") {
+                            val list = mutableListOf<String>()
+                            database.readableDatabase.rawQuery("SELECT username FROM users WHERE banned=0", null).use { c -> while (c.moveToNext()) list.add(c.getString(0)) }
+                            list
+                        } else {
+                            val exists = database.readableDatabase.rawQuery("SELECT 1 FROM users WHERE username=? AND banned=0", arrayOf(recipient)).use { it.moveToFirst() }
+                            if (!exists) {
+                                call.respondText("""{"error":"Recipient not found"}""", ContentType.Application.Json, HttpStatusCode.NotFound)
+                                return@post
+                            }
+                            listOf(recipient)
+                        }
+                        val now = System.currentTimeMillis()
+                        val db = database.writableDatabase
+                        db.beginTransaction()
+                        try {
+                            recipients.forEach { target ->
+                                val values = android.content.ContentValues().apply { put("recipient",target); put("body",body); put("created_at",now) }
+                                db.insert("support_messages",null,values)
+                            }
+                            db.setTransactionSuccessful()
+                        } finally { db.endTransaction() }
+                        recipients.forEach { notifyLive(it,"message") }
+                        call.respondText(JSONObject().put("sent",true).put("recipients",recipients.size).toString(), ContentType.Application.Json)
+                    }
 
                     get("/api/notifications") {
                         val user = authenticated(call)
