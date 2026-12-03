@@ -98,6 +98,8 @@ private fun ServerRoot() {
     var ownerPassword by remember { mutableStateOf("") }
     var username by remember { mutableStateOf("") }
     var target by remember { mutableStateOf("") }
+    var supportRecipient by remember { mutableStateOf("*") }
+    var supportBody by remember { mutableStateOf("") }
     var tag by remember { mutableStateOf("") }
     var tagColor by remember { mutableStateOf("#168C83") }
     var notice by remember { mutableStateOf("برای شروع، سرور را روشن کن.") }
@@ -207,6 +209,7 @@ private fun ServerRoot() {
                     NavigationBarItem(tab == 1, { tab = 1 }, icon = { Icon(Icons.Filled.AdminPanelSettings, null) }, label = { Text("مدیریت") })
                     NavigationBarItem(tab == 2, { tab = 2; refreshUsers() }, icon = { Icon(Icons.Filled.People, null) }, label = { Text("کاربران") })
                     NavigationBarItem(tab == 3, { tab = 3; refreshReports() }, icon = { Icon(Icons.Filled.Flag, null) }, label = { Text("گزارش‌ها") })
+                    NavigationBarItem(tab == 4, { tab = 4 }, icon = { Icon(Icons.Filled.MarkEmailUnread, null) }, label = { Text("پشتیبانی") })
                 }
             }
         ) { padding ->
@@ -446,6 +449,48 @@ private fun ServerRoot() {
                                             Icon(Icons.Filled.AccountCircle, null, tint = ServerTeal)
                                             Spacer(Modifier.width(10.dp))
                                             Text(user, color = ServerInk, fontSize = 13.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    4 -> {
+                        LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            item { Text("پیام پشتیبانی رسمی", color = ServerInk, fontWeight = FontWeight.Bold, fontSize = 23.sp) }
+                            item {
+                                Surface(color = Color(0xFFEAF2FF), shape = RoundedCornerShape(16.dp)) {
+                                    Row(Modifier.fillMaxWidth().padding(13.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Filled.Verified, null, tint = Color(0xFF2478D4))
+                                        Spacer(Modifier.width(9.dp))
+                                        Text("پیام با نام «پشتیبانی رسمی» و نشان تأیید آبی در پیام‌رسان کاربران نمایش داده می‌شود.", color = ServerInk, fontSize = 12.sp)
+                                    }
+                                }
+                            }
+                            if (token == null) {
+                                item { Text("برای ارسال پیام، ابتدا از بخش مدیریت وارد حساب مدیر شو.", color = ServerMuted, fontSize = 12.sp) }
+                            } else {
+                                item {
+                                    Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
+                                        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(11.dp)) {
+                                            Text("گیرنده", color = ServerInk, fontWeight = FontWeight.Bold)
+                                            OutlinedTextField(value = supportRecipient, onValueChange = { supportRecipient = it }, modifier = Modifier.fillMaxWidth(), label = { Text("نام کاربری یا * برای همه") }, supportingText = { Text("* یعنی ارسال برای تمام کاربران فعال") }, singleLine = true)
+                                            OutlinedTextField(value = supportBody, onValueChange = { supportBody = it.take(4000) }, modifier = Modifier.fillMaxWidth(), label = { Text("متن پیام") }, placeholder = { Text("پیام رسمی را بنویس…") }, minLines = 4, maxLines = 8)
+                                            Button(onClick = {
+                                                busy = true
+                                                scope.launch {
+                                                    try {
+                                                        val result = JSONObject(serverRequest("/admin/support-message", "POST", JSONObject().put("recipient", supportRecipient.trim().ifBlank { "*" }).put("text", supportBody.trim()), token))
+                                                        notice = "پیام با موفقیت برای " + result.optInt("recipients") + " کاربر ارسال شد"
+                                                        supportBody = ""
+                                                    } catch (e: Exception) { notice = e.message ?: "ارسال پیام پشتیبانی ناموفق بود" }
+                                                    busy = false
+                                                }
+                                            }, enabled = !busy && supportBody.isNotBlank() && supportRecipient.isNotBlank(), modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(13.dp)) {
+                                                Icon(Icons.Filled.Send, null)
+                                                Spacer(Modifier.width(8.dp))
+                                                Text(if (supportRecipient.trim() == "*" || supportRecipient.trim().equals("all",true)) "ارسال برای همه کاربران" else "ارسال به این کاربر")
+                                            }
                                         }
                                     }
                                 }
