@@ -282,7 +282,7 @@ private fun ServerRoot() {
                             }
                             item {
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    StatCard("کاربران", stats.optInt("users").toString(), Icons.Filled.People, Modifier.weight(1f))
+                                    StatCard("ثبت‌نام‌شده", stats.optInt("users").toString(), Icons.Filled.People, Modifier.weight(1f))
                                     StatCard("آنلاین", stats.optInt("online").toString(), Icons.Filled.Wifi, Modifier.weight(1f))
                                 }
                             }
@@ -340,7 +340,7 @@ private fun ServerRoot() {
                                                 busy = true
                                                 scope.launch {
                                                     try {
-                                                        val result = JSONObject(serverRequest("/admin/owner", "POST", JSONObject().put("username", username.trim().lowercase())))
+                                                        val result = JSONObject(serverRequest("/admin/owner", "POST", JSONObject().put("username", username.trim().lowercase()).put("password", ownerPassword)))
                                                         token = result.getString("token")
                                                         owner = result.optString("owner", username)
                                                         notice = "دسترسی مدیر فعال شد"
