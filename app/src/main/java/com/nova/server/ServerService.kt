@@ -669,6 +669,24 @@ class ServerService : Service() {
                     }
 
 
+
+                    delete("/api/chats/{peer}") {
+                        val user = authenticated(call)
+                        if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@delete }
+                        val peer = call.parameters["peer"]?.trim()?.lowercase().orEmpty()
+                        if (peer.isBlank() || peer == user) { call.respondText("""{"error":"Invalid conversation"}""", ContentType.Application.Json, HttpStatusCode.BadRequest); return@delete }
+                        val db = database.writableDatabase
+                        val exists = db.rawQuery("SELECT 1 FROM users WHERE username=?", arrayOf(peer)).use { it.moveToFirst() }
+                        if (!exists) { call.respondText("""{"error":"User not found"}""", ContentType.Application.Json, HttpStatusCode.NotFound); return@delete }
+                        db.beginTransaction()
+                        try {
+                            db.delete("messages", "(sender=? AND recipient=?) OR (sender=? AND recipient=?)", arrayOf(user,peer,peer,user))
+                            db.delete("conversation_hides", "(username=? AND peer=?) OR (username=? AND peer=?)", arrayOf(user,peer,peer,user))
+                            db.setTransactionSuccessful()
+                        } finally { db.endTransaction() }
+                        call.respondText(JSONObject().put("deleted",true).put("scope","everyone").toString(), ContentType.Application.Json)
+                    }
+
                     post("/api/chats/{peer}/hide") {
                         val user = authenticated(call)
                         if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@post }
