@@ -109,6 +109,8 @@ private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.d
             db.execSQL("CREATE INDEX IF NOT EXISTS support_messages_recipient ON support_messages(recipient,id)")
         }
         if (oldVersion < 12) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS support_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, recipient TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS support_messages_recipient ON support_messages(recipient,id)")
             db.execSQL("ALTER TABLE users ADD COLUMN verified INTEGER NOT NULL DEFAULT 0")
         }
     }
