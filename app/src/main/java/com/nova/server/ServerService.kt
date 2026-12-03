@@ -703,6 +703,53 @@ class ServerService : Service() {
                         }
                     }
 
+
+                    delete("/api/groups/{groupId}/messages/{messageId}") {
+                        val user = authenticated(call)
+                        if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@delete }
+                        val groupId = call.parameters["groupId"]?.toLongOrNull()
+                        val messageId = call.parameters["messageId"]?.toLongOrNull()
+                        if (groupId == null || messageId == null || !isGroupMember(groupId,user)) { call.respondText("""{"error":"Message not found"}""", ContentType.Application.Json, HttpStatusCode.NotFound); return@delete }
+                        val db = database.writableDatabase
+                        val row = db.rawQuery("SELECT sender FROM group_messages WHERE id=? AND group_id=?", arrayOf(messageId.toString(),groupId.toString()))
+                        var sender = ""
+                        row.use { if (it.moveToFirst()) sender = it.getString(0) }
+                        if (sender.isBlank()) { call.respondText("""{"error":"Message not found"}""", ContentType.Application.Json, HttpStatusCode.NotFound); return@delete }
+                        val owner = db.rawQuery("SELECT owner FROM chat_groups WHERE id=?", arrayOf(groupId.toString())).use { it.moveToFirst() && it.getString(0)==user }
+                        val scope = call.request.queryParameters["scope"] ?: "me"
+                        if (scope == "everyone") {
+                            if (sender != user && !owner) { call.respondText("""{"error":"Only the author or group owner can delete for everyone"}""", ContentType.Application.Json, HttpStatusCode.Forbidden); return@delete }
+                            db.delete("group_messages", "id=? AND group_id=?", arrayOf(messageId.toString(),groupId.toString()))
+                        } else {
+                            db.insertWithOnConflict("message_hides", null, android.content.ContentValues().apply { put("username",user); put("message_type","group"); put("message_id",messageId) }, SQLiteDatabase.CONFLICT_IGNORE)
+                        }
+                        call.respondText(JSONObject().put("deleted",true).put("scope",scope).toString(), ContentType.Application.Json)
+                    }
+
+                    delete("/api/channels/{channelId}/posts/{postId}") {
+                        val user = authenticated(call)
+                        if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@delete }
+                        val channelId = call.parameters["channelId"]?.toLongOrNull()
+                        val postId = call.parameters["postId"]?.toLongOrNull()
+                        if (channelId == null || postId == null) { call.respondText("""{"error":"Invalid post"}""", ContentType.Application.Json, HttpStatusCode.BadRequest); return@delete }
+                        val db = database.writableDatabase
+                        val member = isChannelMember(channelId,user)
+                        if (!member) { call.respondText("""{"error":"Channel access denied"}""", ContentType.Application.Json, HttpStatusCode.Forbidden); return@delete }
+                        val row = db.rawQuery("SELECT sender FROM channel_posts WHERE id=? AND channel_id=?", arrayOf(postId.toString(),channelId.toString()))
+                        var sender = ""
+                        row.use { if (it.moveToFirst()) sender = it.getString(0) }
+                        if (sender.isBlank()) { call.respondText("""{"error":"Post not found"}""", ContentType.Application.Json, HttpStatusCode.NotFound); return@delete }
+                        val owner = db.rawQuery("SELECT owner FROM channels WHERE id=?", arrayOf(channelId.toString())).use { it.moveToFirst() && it.getString(0)==user }
+                        val scope = call.request.queryParameters["scope"] ?: "me"
+                        if (scope == "everyone") {
+                            if (!owner) { call.respondText("""{"error":"Only channel owner can delete a post for everyone"}""", ContentType.Application.Json, HttpStatusCode.Forbidden); return@delete }
+                            db.delete("channel_posts", "id=? AND channel_id=?", arrayOf(postId.toString(),channelId.toString()))
+                        } else {
+                            db.insertWithOnConflict("message_hides", null, android.content.ContentValues().apply { put("username",user); put("message_type","channel"); put("message_id",postId) }, SQLiteDatabase.CONFLICT_IGNORE)
+                        }
+                        call.respondText(JSONObject().put("deleted",true).put("scope",scope).toString(), ContentType.Application.Json)
+                    }
+
                     delete("/api/groups/{id}") {
                         val user = authenticated(call)
                         if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@delete }
