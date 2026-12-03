@@ -104,7 +104,9 @@ private fun ServerRoot() {
     var tagColor by remember { mutableStateOf("#168C83") }
     var notice by remember { mutableStateOf("برای شروع، سرور را روشن کن.") }
     var busy by remember { mutableStateOf(false) }
-    var users by remember { mutableStateOf(listOf<String>()) }
+    var users by remember { mutableStateOf(listOf<JSONObject>()) }
+    var resetPasswordResult by remember { mutableStateOf("") }
+    var resetPasswordUser by remember { mutableStateOf("") }
     var reports by remember { mutableStateOf(listOf<String>()) }
     var stats by remember { mutableStateOf(JSONObject()) }
     var versionCode by remember { mutableStateOf("15") }
@@ -180,10 +182,7 @@ private fun ServerRoot() {
         scope.launch {
             try {
                 val a = JSONArray(serverRequest("/admin/users", token = auth))
-                users = (0 until a.length()).map { i ->
-                    val o = a.getJSONObject(i)
-                    "@" + o.optString("username") + "   ·   " + if (o.optBoolean("owner")) "مدیر" else if (o.optBoolean("banned")) "مسدود" else "کاربر"
-                }
+                users = (0 until a.length()).map { i -> a.getJSONObject(i) }
             } catch (e: Exception) { notice = e.message ?: "دریافت کاربران ناموفق بود" }
         }
     }
