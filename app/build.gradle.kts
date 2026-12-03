@@ -3,6 +3,12 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+val releaseStoreFile = System.getenv("NOVA_SERVER_KEYSTORE_PATH")
+val releaseStorePassword = System.getenv("NOVA_SERVER_KEYSTORE_PASSWORD")
+val releaseKeyAlias = System.getenv("NOVA_SERVER_KEY_ALIAS")
+val releaseKeyPassword = System.getenv("NOVA_SERVER_KEY_PASSWORD")
+
 android {
     namespace = "com.nova.server"
     compileSdk = 35
@@ -12,6 +18,27 @@ android {
         targetSdk = 35
         versionCode = 14
         versionName = "1.0.8"
+    }
+    signingConfigs {
+        if (!releaseStoreFile.isNullOrBlank() &&
+            !releaseStorePassword.isNullOrBlank() &&
+            !releaseKeyAlias.isNullOrBlank() &&
+            !releaseKeyPassword.isNullOrBlank()) {
+            create("release") {
+                storeFile = file(releaseStoreFile)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+    buildTypes {
+        getByName("release") {
+            isMinifyEnabled = false
+            if (signingConfigs.findByName("release") != null) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
     }
     buildFeatures { compose = true }
     compileOptions {
