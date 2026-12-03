@@ -30,7 +30,7 @@ import android.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.SecretKeyFactory
 
-private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.db", null, 8) {
+private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.db", null, 9) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE users (username TEXT PRIMARY KEY, salt TEXT NOT NULL, password_hash TEXT NOT NULL, is_owner INTEGER NOT NULL DEFAULT 0, banned INTEGER NOT NULL DEFAULT 0, tags TEXT NOT NULL DEFAULT '', tag_colors TEXT NOT NULL DEFAULT '{}', owner_color TEXT NOT NULL DEFAULT '#5546A8', display_name TEXT NOT NULL DEFAULT '', phone_number TEXT NOT NULL DEFAULT '')")
         db.execSQL("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, recipient TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL)")
@@ -52,6 +52,8 @@ private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.d
         db.execSQL("CREATE INDEX notifications_recipient ON notifications(recipient,is_read,id)")
         db.execSQL("CREATE TABLE auth_sessions (token TEXT PRIMARY KEY, username TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)")
         db.execSQL("CREATE INDEX auth_sessions_expiry ON auth_sessions(expires_at)")
+        db.execSQL("CREATE TABLE message_hides (username TEXT NOT NULL, message_type TEXT NOT NULL, message_id INTEGER NOT NULL, PRIMARY KEY(username,message_type,message_id))")
+        db.execSQL("CREATE TABLE conversation_hides (username TEXT NOT NULL, peer TEXT NOT NULL, hidden_at INTEGER NOT NULL, PRIMARY KEY(username,peer))")
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
@@ -91,6 +93,10 @@ private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.d
         if (oldVersion < 8) {
             db.execSQL("CREATE TABLE IF NOT EXISTS auth_sessions (token TEXT PRIMARY KEY, username TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)")
             db.execSQL("CREATE INDEX IF NOT EXISTS auth_sessions_expiry ON auth_sessions(expires_at)")
+        }
+        if (oldVersion < 9) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS message_hides (username TEXT NOT NULL, message_type TEXT NOT NULL, message_id INTEGER NOT NULL, PRIMARY KEY(username,message_type,message_id))")
+            db.execSQL("CREATE TABLE IF NOT EXISTS conversation_hides (username TEXT NOT NULL, peer TEXT NOT NULL, hidden_at INTEGER NOT NULL, PRIMARY KEY(username,peer))")
         }
     }
 }
@@ -575,7 +581,7 @@ class ServerService : Service() {
                         if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@get }
                         val id = call.parameters["id"]?.toLongOrNull()
                         if (id == null || !isGroupMember(id,user)) { call.respondText("""{"error":"Group not found or access denied"}""", ContentType.Application.Json, HttpStatusCode.Forbidden); return@get }
-                        val cursor = database.readableDatabase.rawQuery("SELECT m.id,m.sender,m.body,m.created_at,u.is_owner,u.tags,u.tag_colors,u.owner_color,(SELECT owner FROM chat_groups WHERE id=m.group_id) FROM group_messages m JOIN users u ON u.username=m.sender WHERE m.group_id=? ORDER BY m.id DESC LIMIT 100",arrayOf(id.toString()))
+                        val cursor = database.readableDatabase.rawQuery("SELECT m.id,m.sender,m.body,m.created_at,u.is_owner,u.tags,u.tag_colors,u.owner_color,(SELECT owner FROM chat_groups WHERE id=m.group_id) FROM group_messages m JOIN users u ON u.username=m.sender WHERE m.group_id=? AND NOT EXISTS (SELECT 1 FROM message_hides h WHERE h.username=? AND h.message_type='group' AND h.message_id=m.id) ORDER BY m.id DESC LIMIT 100",arrayOf(id.toString(),user))
                         val result=JSONArray()
                         cursor.use { while(it.moveToNext()) { val tags=JSONArray(it.getString(5).split('|').filter{t->t.isNotBlank()}); val colors=JSONObject(it.getString(6)); if(it.getString(1)==it.getString(8)){tags.put("GROUP OWNER");colors.put("GROUP OWNER","#E6B84A")}; result.put(JSONObject().put("id",it.getLong(0)).put("from",it.getString(1)).put("text",it.getString(2)).put("time",it.getLong(3)).put("owner",it.getInt(4)==1).put("tags",tags).put("tagColors",colors).put("ownerColor",it.getString(7))) } }
                         call.respondText(result.toString(),ContentType.Application.Json)
@@ -656,10 +662,82 @@ class ServerService : Service() {
                         if(user==null){call.respondText("""{"error":"Authentication required"}""",ContentType.Application.Json,HttpStatusCode.Unauthorized);return@get}
                         val id=call.parameters["id"]?.toLongOrNull()
                         if(id==null){call.respondText("""{"error":"Invalid channel"}""",ContentType.Application.Json,HttpStatusCode.BadRequest);return@get}
-                        val cursor=database.readableDatabase.rawQuery("SELECT p.id,p.sender,p.body,p.created_at,u.is_owner,u.tags,u.tag_colors,u.owner_color,(SELECT owner FROM channels WHERE id=p.channel_id) FROM channel_posts p JOIN users u ON u.username=p.sender WHERE p.channel_id=? ORDER BY p.id DESC LIMIT 100",arrayOf(id.toString()))
+                        val cursor=database.readableDatabase.rawQuery("SELECT p.id,p.sender,p.body,p.created_at,u.is_owner,u.tags,u.tag_colors,u.owner_color,(SELECT owner FROM channels WHERE id=p.channel_id) FROM channel_posts p JOIN users u ON u.username=p.sender WHERE p.channel_id=? AND NOT EXISTS (SELECT 1 FROM message_hides h WHERE h.username=? AND h.message_type='channel' AND h.message_id=p.id) ORDER BY p.id DESC LIMIT 100",arrayOf(id.toString(),user))
                         val result=JSONArray()
                         cursor.use{while(it.moveToNext()){val tags=JSONArray(it.getString(5).split('|').filter{t->t.isNotBlank()});val colors=JSONObject(it.getString(6));if(it.getString(1)==it.getString(8)){tags.put("CHANNEL OWNER");colors.put("CHANNEL OWNER","#E6B84A")};result.put(JSONObject().put("id",it.getLong(0)).put("from",it.getString(1)).put("text",it.getString(2)).put("time",it.getLong(3)).put("owner",it.getInt(4)==1).put("tags",tags).put("tagColors",colors).put("ownerColor",it.getString(7)))}}
                         call.respondText(result.toString(),ContentType.Application.Json)
+                    }
+
+
+                    post("/api/chats/{peer}/hide") {
+                        val user = authenticated(call)
+                        if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@post }
+                        val peer = call.parameters["peer"]?.trim()?.lowercase().orEmpty()
+                        if (peer.isBlank() || peer == user) { call.respondText("""{"error":"Invalid conversation"}""", ContentType.Application.Json, HttpStatusCode.BadRequest); return@post }
+                        val exists = database.readableDatabase.rawQuery("SELECT 1 FROM users WHERE username=?", arrayOf(peer)).use { it.moveToFirst() }
+                        if (!exists) { call.respondText("""{"error":"User not found"}""", ContentType.Application.Json, HttpStatusCode.NotFound); return@post }
+                        val values = android.content.ContentValues().apply { put("username", user); put("peer", peer); put("hidden_at", System.currentTimeMillis()) }
+                        database.writableDatabase.insertWithOnConflict("conversation_hides", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+                        call.respondText(JSONObject().put("hidden", true).toString(), ContentType.Application.Json)
+                    }
+
+                    delete("/api/messages/{id}") {
+                        val user = authenticated(call)
+                        if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@delete }
+                        val id = call.parameters["id"]?.toLongOrNull()
+                        if (id == null) { call.respondText("""{"error":"Invalid message"}""", ContentType.Application.Json, HttpStatusCode.BadRequest); return@delete }
+                        val scope = call.request.queryParameters["scope"] ?: "me"
+                        val db = database.writableDatabase
+                        val row = db.rawQuery("SELECT sender,recipient FROM messages WHERE id=?", arrayOf(id.toString()))
+                        var sender = ""; var recipient = ""
+                        row.use { if (it.moveToFirst()) { sender = it.getString(0); recipient = it.getString(1) } }
+                        if (sender.isBlank() || (sender != user && recipient != user)) { call.respondText("""{"error":"Message not found"}""", ContentType.Application.Json, HttpStatusCode.NotFound); return@delete }
+                        if (scope == "everyone") {
+                            if (sender != user) { call.respondText("""{"error":"Only the sender can delete this message for everyone"}""", ContentType.Application.Json, HttpStatusCode.Forbidden); return@delete }
+                            db.delete("messages", "id=?", arrayOf(id.toString()))
+                            call.respondText(JSONObject().put("deleted", true).put("scope", "everyone").toString(), ContentType.Application.Json)
+                        } else {
+                            val values = android.content.ContentValues().apply { put("username", user); put("message_type", "direct"); put("message_id", id) }
+                            db.insertWithOnConflict("message_hides", null, values, SQLiteDatabase.CONFLICT_IGNORE)
+                            call.respondText(JSONObject().put("deleted", true).put("scope", "me").toString(), ContentType.Application.Json)
+                        }
+                    }
+
+                    delete("/api/groups/{id}") {
+                        val user = authenticated(call)
+                        if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@delete }
+                        val id = call.parameters["id"]?.toLongOrNull()
+                        if (id == null) { call.respondText("""{"error":"Invalid group"}""", ContentType.Application.Json, HttpStatusCode.BadRequest); return@delete }
+                        val owner = database.readableDatabase.rawQuery("SELECT owner FROM chat_groups WHERE id=?", arrayOf(id.toString())).use { it.moveToFirst() && it.getString(0) == user }
+                        if (!owner) { call.respondText("""{"error":"Only the group owner can delete this group"}""", ContentType.Application.Json, HttpStatusCode.Forbidden); return@delete }
+                        val db = database.writableDatabase
+                        db.beginTransaction()
+                        try {
+                            db.delete("group_messages", "group_id=?", arrayOf(id.toString()))
+                            db.delete("group_members", "group_id=?", arrayOf(id.toString()))
+                            db.delete("chat_groups", "id=?", arrayOf(id.toString()))
+                            db.setTransactionSuccessful()
+                        } finally { db.endTransaction() }
+                        call.respondText(JSONObject().put("deleted", true).toString(), ContentType.Application.Json)
+                    }
+
+                    delete("/api/channels/{id}") {
+                        val user = authenticated(call)
+                        if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@delete }
+                        val id = call.parameters["id"]?.toLongOrNull()
+                        if (id == null) { call.respondText("""{"error":"Invalid channel"}""", ContentType.Application.Json, HttpStatusCode.BadRequest); return@delete }
+                        val owner = database.readableDatabase.rawQuery("SELECT owner FROM channels WHERE id=?", arrayOf(id.toString())).use { it.moveToFirst() && it.getString(0) == user }
+                        if (!owner) { call.respondText("""{"error":"Only the channel owner can delete this channel"}""", ContentType.Application.Json, HttpStatusCode.Forbidden); return@delete }
+                        val db = database.writableDatabase
+                        db.beginTransaction()
+                        try {
+                            db.delete("channel_posts", "channel_id=?", arrayOf(id.toString()))
+                            db.delete("channel_discussion_messages", "channel_id=?", arrayOf(id.toString()))
+                            db.delete("channel_members", "channel_id=?", arrayOf(id.toString()))
+                            db.delete("channels", "id=?", arrayOf(id.toString()))
+                            db.setTransactionSuccessful()
+                        } finally { db.endTransaction() }
+                        call.respondText(JSONObject().put("deleted", true).toString(), ContentType.Application.Json)
                     }
 
                     post("/api/logout") {
@@ -724,8 +802,9 @@ class ServerService : Service() {
                             (SELECT body FROM messages m WHERE (m.sender=? AND m.recipient=peer) OR (m.sender=peer AND m.recipient=?) ORDER BY m.id DESC LIMIT 1),
                             (SELECT created_at FROM messages m WHERE (m.sender=? AND m.recipient=peer) OR (m.sender=peer AND m.recipient=?) ORDER BY m.id DESC LIMIT 1)
                             FROM (SELECT recipient AS peer FROM messages WHERE sender=? UNION SELECT sender AS peer FROM messages WHERE recipient=?) p
+                            WHERE NOT EXISTS (SELECT 1 FROM conversation_hides h WHERE h.username=? AND h.peer=p.peer AND h.hidden_at >= COALESCE((SELECT MAX(m.created_at) FROM messages m WHERE (m.sender=? AND m.recipient=p.peer) OR (m.sender=p.peer AND m.recipient=?)),0))
                             ORDER BY 4 DESC LIMIT 100"""
-                        val cursor = database.readableDatabase.rawQuery(sql, arrayOf(user,user,user,user,user,user))
+                        val cursor = database.readableDatabase.rawQuery(sql, arrayOf(user,user,user,user,user,user,user,user,user))
                         val result = JSONArray()
                         cursor.use { while (it.moveToNext()) result.put(JSONObject().put("username",it.getString(0)).put("displayName",it.getString(1)?.ifBlank { it.getString(0) } ?: it.getString(0)).put("lastMessage",it.getString(2) ?: "").put("lastTime",it.getLong(3))) }
                         call.respondText(result.toString(), ContentType.Application.Json)
@@ -834,7 +913,7 @@ class ServerService : Service() {
                         val user = authenticated(call)
                         if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@get }
                         val other = call.request.queryParameters["with"]?.trim()?.lowercase().orEmpty()
-                        val cursor = database.readableDatabase.rawQuery("SELECT m.id,m.sender,m.recipient,m.body,m.created_at,u.is_owner,u.tags,u.tag_colors,u.owner_color,u.display_name FROM messages m JOIN users u ON u.username=m.sender WHERE (m.sender=? AND m.recipient=?) OR (m.sender=? AND m.recipient=?) ORDER BY m.id DESC LIMIT 100", arrayOf(user, other, other, user))
+                        val cursor = database.readableDatabase.rawQuery("SELECT m.id,m.sender,m.recipient,m.body,m.created_at,u.is_owner,u.tags,u.tag_colors,u.owner_color,u.display_name FROM messages m JOIN users u ON u.username=m.sender WHERE ((m.sender=? AND m.recipient=?) OR (m.sender=? AND m.recipient=?)) AND NOT EXISTS (SELECT 1 FROM message_hides h WHERE h.username=? AND h.message_type='direct' AND h.message_id=m.id) AND m.created_at>COALESCE((SELECT hidden_at FROM conversation_hides ch WHERE ch.username=? AND ch.peer=?),0) ORDER BY m.id DESC LIMIT 100", arrayOf(user, other, other, user, user, user, other))
                         val result = JSONArray()
                         cursor.use { while (it.moveToNext()) result.put(JSONObject().put("id",it.getLong(0)).put("from",it.getString(1)).put("to",it.getString(2)).put("text",it.getString(3)).put("time",it.getLong(4)).put("owner",it.getInt(5)==1).put("tags",JSONArray(it.getString(6).split('|').filter { tag -> tag.isNotBlank() })).put("tagColors",JSONObject(it.getString(7))).put("ownerColor",it.getString(8)).put("fromName",it.getString(9).ifBlank { it.getString(1) })) }
                         call.respondText(result.toString(), ContentType.Application.Json)
