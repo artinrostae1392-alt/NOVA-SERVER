@@ -200,6 +200,20 @@ private fun ServerRoot() {
     }
 
     MaterialTheme(colorScheme = lightColorScheme(primary = ServerTeal, background = ServerBg, surface = Color.White, onSurface = ServerInk, onBackground = ServerInk)) {
+        if (resetPasswordResult.isNotBlank()) {
+            AlertDialog(
+                onDismissRequest = { resetPasswordResult = "" },
+                title = { Text("رمز موقت حساب") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("رمز موقت برای @$resetPasswordUser ساخته شد. آن را فقط به صاحب حساب تحویل بده.")
+                        SelectionContainer { Text(resetPasswordResult, color = ServerTeal, fontWeight = FontWeight.Bold) }
+                        Text("این رمز قبلی نیست؛ رمز قبلی به دلیل امنیتی قابل مشاهده نیست.", color = ServerMuted, fontSize = 11.sp)
+                    }
+                },
+                confirmButton = { TextButton(onClick = { resetPasswordResult = "" }) { Text("متوجه شدم") } }
+            )
+        }
         Scaffold(
             containerColor = ServerBg,
             bottomBar = {
@@ -478,10 +492,31 @@ private fun ServerRoot() {
                             LazyColumn(verticalArrangement = Arrangement.spacedBy(9.dp)) {
                                 items(users) { user ->
                                     Surface(color = Color.White, shape = RoundedCornerShape(15.dp)) {
-                                        Row(Modifier.fillMaxWidth().padding(15.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            Icon(Icons.Filled.AccountCircle, null, tint = ServerTeal)
-                                            Spacer(Modifier.width(10.dp))
-                                            Text(user, color = ServerInk, fontSize = 13.sp)
+                                        Column(Modifier.fillMaxWidth().padding(13.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(Icons.Filled.AccountCircle, null, tint = ServerTeal)
+                                                Spacer(Modifier.width(9.dp))
+                                                Column(Modifier.weight(1f)) {
+                                                    Text(user.optString("displayName").ifBlank { user.optString("username") }, color = ServerInk, fontWeight = FontWeight.SemiBold)
+                                                    Text("@" + user.optString("username") + "  ·  " + if (user.optBoolean("owner")) "صاحب برنامه" else if (user.optBoolean("banned")) "مسدود" else "کاربر", color = ServerMuted, fontSize = 11.sp)
+                                                }
+                                                if (user.optBoolean("verified")) Icon(Icons.Filled.Verified, "تأییدشده", tint = Color(0xFF2795E9))
+                                            }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    busy = true
+                                                    scope.launch {
+                                                        try {
+                                                            val result = JSONObject(serverRequest("/admin/users/reset-password", "POST", JSONObject().put("username", user.optString("username")), token))
+                                                            resetPasswordUser = user.optString("username")
+                                                            resetPasswordResult = result.optString("temporaryPassword")
+                                                        } catch (e: Exception) { notice = e.message ?: "بازیابی رمز ناموفق بود" }
+                                                        busy = false
+                                                    }
+                                                },
+                                                enabled = !busy && token != null,
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) { Icon(Icons.Filled.Key, null); Spacer(Modifier.width(6.dp)); Text("بازنشانی رمز حساب") }
                                         }
                                     }
                                 }
