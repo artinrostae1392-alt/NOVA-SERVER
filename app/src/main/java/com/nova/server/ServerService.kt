@@ -566,6 +566,10 @@ class ServerService : Service() {
                         if (changed == 0) {
                             call.respondText("""{"error":"User not found"}""", ContentType.Application.Json, HttpStatusCode.NotFound)
                         } else {
+                            val activeTokens = mutableListOf<String>()
+                            database.readableDatabase.rawQuery("SELECT token FROM auth_sessions WHERE username=?", arrayOf(username)).use { c -> while (c.moveToNext()) activeTokens.add(c.getString(0)) }
+                            activeTokens.forEach { sessions.remove(it) }
+                            database.writableDatabase.delete("auth_sessions", "username=?", arrayOf(username))
                             call.respondText(JSONObject().put("username", username).put("temporaryPassword", temporaryPassword).put("reset", true).toString(), ContentType.Application.Json)
                         }
                     }
