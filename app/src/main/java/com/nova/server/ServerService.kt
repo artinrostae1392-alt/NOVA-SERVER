@@ -30,7 +30,7 @@ import android.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.SecretKeyFactory
 
-private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.db", null, 14) {
+private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.db", null, 15) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE users (username TEXT PRIMARY KEY, salt TEXT NOT NULL, password_hash TEXT NOT NULL, is_owner INTEGER NOT NULL DEFAULT 0, banned INTEGER NOT NULL DEFAULT 0, tags TEXT NOT NULL DEFAULT '', tag_colors TEXT NOT NULL DEFAULT '{}', owner_color TEXT NOT NULL DEFAULT '#5546A8', display_name TEXT NOT NULL DEFAULT '', phone_number TEXT NOT NULL DEFAULT '', verified INTEGER NOT NULL DEFAULT 0, bio TEXT NOT NULL DEFAULT '', muted INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, recipient TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL)")
@@ -57,6 +57,7 @@ private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.d
         db.execSQL("CREATE TABLE saved_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL, sender TEXT NOT NULL, body TEXT NOT NULL, original_time INTEGER NOT NULL, source_type TEXT NOT NULL, source_id TEXT NOT NULL, saved_at INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE support_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, recipient TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL)")
         db.execSQL("CREATE INDEX support_messages_recipient ON support_messages(recipient,id)")
+        db.execSQL("CREATE TABLE app_settings (setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL)")
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
@@ -119,6 +120,9 @@ private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.d
         if (oldVersion < 14) {
             db.execSQL("ALTER TABLE users ADD COLUMN muted INTEGER NOT NULL DEFAULT 0")
         }
+        if (oldVersion < 15) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS app_settings (setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL)")
+        }
     }
 }
 
@@ -178,6 +182,14 @@ class ServerService : Service() {
                                     val event = JSONObject(raw)
                                     val type = event.optString("type")
                                     val allowed = setOf("call.invite","call.accept","call.reject","call.end","call.offer","call.answer","call.ice","call.reaction")
+                                    if (type == "call.invite") {
+                                        val mode = event.optJSONObject("data")?.optString("mode") ?: "audio"
+                                        val feature = if (mode == "video") "video_calls" else "audio_calls"
+                                        if (!featureEnabled(feature)) {
+                                            send(Frame.Text(JSONObject().put("type", "error").put("error", if (feature == "video_calls") "تماس تصویری توسط مدیر غیرفعال شده است" else "تماس صوتی توسط مدیر غیرفعال شده است").toString()))
+                                            continue
+                                        }
+                                    }
                                     if (type !in allowed) {
                                         send(Frame.Text(JSONObject().put("type","error").put("error","Unsupported event").toString()))
                                         continue
@@ -236,6 +248,7 @@ class ServerService : Service() {
                     }
                     get("/") { call.respondText("""{"name":"NOVA Server","api":"v1"}""", ContentType.Application.Json) }
                     get("/health") { call.respondText("""{"status":"ok","service":"NOVA-SERVER","version":"0.5.0","features":["media","channel-discussions","app-updates"]}""", ContentType.Application.Json) }
+                    get("/api/features") { call.respondText(featureFlags().toString(), ContentType.Application.Json) }
 
                     get("/api/support/messages") {
                         val user = authenticated(call)
@@ -366,12 +379,24 @@ class ServerService : Service() {
                         val user = authenticated(call)
                         if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@post }
 
-                        if (!allowMessaging(call, user)) return@post                        val input = JSONObject(call.receiveText())
+                        if (!allowMessaging(call, user)) return@post
+                        val input = JSONObject(call.receiveText())
                         val targetType = input.optString("targetType").lowercase()
                         val recipient = input.optString("recipient").trim().lowercase()
                         val targetId = input.optString("targetId").trim()
                         val name = input.optString("name").replace(Regex("[^A-Za-z0-9._ -]"), "_").take(80).ifBlank { "attachment" }
                         val mime = input.optString("mime").lowercase().take(100)
+                        val mediaFeature = when {
+                            mime.startsWith("image/") -> "photo_sharing"
+                            mime.startsWith("audio/") -> "voice_messages"
+                            else -> "file_sharing"
+                        }
+                        val mediaMessage = when (mediaFeature) {
+                            "photo_sharing" -> "ارسال عکس توسط مدیر غیرفعال شده است"
+                            "voice_messages" -> "ارسال پیام صوتی توسط مدیر غیرفعال شده است"
+                            else -> "ارسال فایل توسط مدیر غیرفعال شده است"
+                        }
+                        if (!allowFeature(call, mediaFeature, mediaMessage)) return@post
                         val encoded = input.optString("data")
                         if (encoded.isBlank() || encoded.length > 14000000 || !(mime.startsWith("image/") || mime.startsWith("video/") || mime.startsWith("audio/"))) {
                             call.respondText("""{"error":"Choose an image, video or audio file under 10 MB"}""", ContentType.Application.Json, HttpStatusCode.BadRequest); return@post
@@ -614,6 +639,32 @@ class ServerService : Service() {
                         call.respondText(JSONObject().put("username", ownerName).put("ownerColor", color).toString(), ContentType.Application.Json)
                     }
 
+                    get("/admin/features") {
+                        if (!requireOwner(call)) return@get
+                        call.respondText(featureFlags().toString(), ContentType.Application.Json)
+                    }
+
+                    post("/admin/features") {
+                        if (!requireOwner(call)) return@post
+                        val input = JSONObject(call.receiveText())
+                        val allowedKeys = setOf("text_messages", "photo_sharing", "file_sharing", "voice_messages", "audio_calls", "video_calls", "groups", "channels")
+                        val values = database.writableDatabase
+                        values.beginTransaction()
+                        try {
+                            allowedKeys.forEach { key ->
+                                if (input.has(key)) {
+                                    val row = android.content.ContentValues().apply {
+                                        put("setting_key", key)
+                                        put("setting_value", if (input.optBoolean(key, true)) "1" else "0")
+                                    }
+                                    values.insertWithOnConflict("app_settings", null, row, SQLiteDatabase.CONFLICT_REPLACE)
+                                }
+                            }
+                            values.setTransactionSuccessful()
+                        } finally { values.endTransaction() }
+                        call.respondText(featureFlags().toString(), ContentType.Application.Json)
+                    }
+
                     post("/admin/ban") {
                         if (!requireOwner(call)) return@post
                         val input = JSONObject(call.receiveText())
@@ -660,6 +711,7 @@ class ServerService : Service() {
                     post("/api/groups") {
                         val user = authenticated(call)
                         if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@post }
+                        if (!allowFeature(call, "groups", "ساخت گروه توسط مدیر غیرفعال شده است")) return@post
                         val input = JSONObject(call.receiveText())
                         val name = input.optString("name").trim().take(32)
                         if (name.length < 2) { call.respondText("""{"error":"Group name must be at least 2 characters"}""", ContentType.Application.Json, HttpStatusCode.BadRequest); return@post }
@@ -697,8 +749,10 @@ class ServerService : Service() {
                     post("/api/groups/{id}/messages") {
                         val user = authenticated(call)
                         if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@post }
+                        if (!allowFeature(call, "text_messages", "ارسال پیام متنی توسط مدیر غیرفعال شده است")) return@post
 
-                        if (!allowMessaging(call, user)) return@post                        val id = call.parameters["id"]?.toLongOrNull()
+                        if (!allowMessaging(call, user)) return@post
+                        val id = call.parameters["id"]?.toLongOrNull()
                         if (id == null || !isGroupMember(id,user)) { call.respondText("""{"error":"Group not found or access denied"}""", ContentType.Application.Json, HttpStatusCode.Forbidden); return@post }
                         val body = JSONObject(call.receiveText()).optString("text").trim()
                         if (body.isBlank() || body.length>4000) { call.respondText("""{"error":"Message must be 1-4000 characters"}""", ContentType.Application.Json, HttpStatusCode.BadRequest); return@post }
@@ -722,6 +776,7 @@ class ServerService : Service() {
                     post("/api/channels") {
                         val user=authenticated(call)
                         if(user==null){call.respondText("""{"error":"Authentication required"}""",ContentType.Application.Json,HttpStatusCode.Unauthorized);return@post}
+                        if (!allowFeature(call, "channels", "ساخت کانال توسط مدیر غیرفعال شده است")) return@post
                         val input=JSONObject(call.receiveText()); val name=input.optString("name").trim().take(32); val description=input.optString("description").trim().take(160)
                         if(name.length<2){call.respondText("""{"error":"Channel name must be at least 2 characters"}""",ContentType.Application.Json,HttpStatusCode.BadRequest);return@post}
                         val values=android.content.ContentValues().apply{put("name",name);put("description",description);put("owner",user);put("created_at",System.currentTimeMillis())}
@@ -753,8 +808,10 @@ class ServerService : Service() {
                     post("/api/channels/{id}/discussion/messages") {
                         val user=authenticated(call)
                         if(user==null){call.respondText("""{"error":"Authentication required"}""",ContentType.Application.Json,HttpStatusCode.Unauthorized);return@post}
+                        if (!allowFeature(call, "text_messages", "ارسال پیام متنی توسط مدیر غیرفعال شده است")) return@post
 
-                        if (!allowMessaging(call, user)) return@post                        val id=call.parameters["id"]?.toLongOrNull()
+                        if (!allowMessaging(call, user)) return@post
+                        val id=call.parameters["id"]?.toLongOrNull()
                         if(id==null||!isChannelMember(id,user)){call.respondText("""{"error":"Join the channel to use its discussion"}""",ContentType.Application.Json,HttpStatusCode.Forbidden);return@post}
                         val body=JSONObject(call.receiveText()).optString("text").trim()
                         if(body.isBlank()||body.length>4000){call.respondText("""{"error":"Message must be 1-4000 characters"}""",ContentType.Application.Json,HttpStatusCode.BadRequest);return@post}
@@ -778,8 +835,10 @@ class ServerService : Service() {
                     post("/api/channels/{id}/posts") {
                         val user=authenticated(call)
                         if(user==null){call.respondText("""{"error":"Authentication required"}""",ContentType.Application.Json,HttpStatusCode.Unauthorized);return@post}
+                        if (!allowFeature(call, "text_messages", "ارسال پیام متنی توسط مدیر غیرفعال شده است")) return@post
 
-                        if (!allowMessaging(call, user)) return@post                        val id=call.parameters["id"]?.toLongOrNull()
+                        if (!allowMessaging(call, user)) return@post
+                        val id=call.parameters["id"]?.toLongOrNull()
                         if(id==null){call.respondText("""{"error":"Invalid channel"}""",ContentType.Application.Json,HttpStatusCode.BadRequest);return@post}
                         val owner=database.readableDatabase.rawQuery("SELECT owner FROM channels WHERE id=?",arrayOf(id.toString())).use{it.moveToFirst()&&it.getString(0)==user}
                         if(!owner){call.respondText("""{"error":"Only channel owner can publish"}""",ContentType.Application.Json,HttpStatusCode.Forbidden);return@post}
@@ -1137,8 +1196,10 @@ class ServerService : Service() {
                     post("/api/messages") {
                         val user = authenticated(call)
                         if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@post }
+                        if (!allowFeature(call, "text_messages", "ارسال پیام متنی توسط مدیر غیرفعال شده است")) return@post
 
-                        if (!allowMessaging(call, user)) return@post                        val input = JSONObject(call.receiveText())
+                        if (!allowMessaging(call, user)) return@post
+                        val input = JSONObject(call.receiveText())
                         val recipient = input.optString("to").trim().lowercase()
                         val body = input.optString("text").trim()
                         if (recipient.isBlank() || body.isBlank() || body.length > 4000) {
