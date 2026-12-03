@@ -30,7 +30,7 @@ import android.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.SecretKeyFactory
 
-private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.db", null, 16) {
+private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.db", null, 17) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE users (username TEXT PRIMARY KEY, salt TEXT NOT NULL, password_hash TEXT NOT NULL, is_owner INTEGER NOT NULL DEFAULT 0, banned INTEGER NOT NULL DEFAULT 0, tags TEXT NOT NULL DEFAULT '', tag_colors TEXT NOT NULL DEFAULT '{}', owner_color TEXT NOT NULL DEFAULT '#5546A8', display_name TEXT NOT NULL DEFAULT '', phone_number TEXT NOT NULL DEFAULT '', verified INTEGER NOT NULL DEFAULT 0, bio TEXT NOT NULL DEFAULT '', muted INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, recipient TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL)")
@@ -126,6 +126,9 @@ private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.d
         if (oldVersion < 16) {
             db.execSQL("ALTER TABLE chat_groups ADD COLUMN avatar_media_id INTEGER NOT NULL DEFAULT 0")
             db.execSQL("ALTER TABLE channels ADD COLUMN avatar_media_id INTEGER NOT NULL DEFAULT 0")
+        }
+        if (oldVersion < 17) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS app_settings (setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL)")
         }
     }
 }
@@ -253,6 +256,7 @@ class ServerService : Service() {
                     get("/") { call.respondText("""{"name":"NOVA Server","api":"v1"}""", ContentType.Application.Json) }
                     get("/health") { call.respondText("""{"status":"ok","service":"NOVA-SERVER","version":"0.5.0","features":["media","channel-discussions","app-updates"]}""", ContentType.Application.Json) }
                     get("/api/features") { call.respondText(featureFlags().toString(), ContentType.Application.Json) }
+                    get("/api/upload-limits") { call.respondText(uploadLimits().toString(), ContentType.Application.Json) }
 
                     get("/api/support/messages") {
                         val user = authenticated(call)
@@ -390,9 +394,16 @@ class ServerService : Service() {
                         val targetId = input.optString("targetId").trim()
                         val name = input.optString("name").replace(Regex("[^A-Za-z0-9._ -]"), "_").take(80).ifBlank { "attachment" }
                         val mime = input.optString("mime").lowercase().take(100)
-                        val mediaFeature = when {
-                            mime.startsWith("image/") -> "photo_sharing"
-                            mime.startsWith("audio/") && name.startsWith("nova_voice_") -> "voice_messages"
+                        val mediaKind = when {
+                            mime.startsWith("image/") -> "photo"
+                            mime.startsWith("video/") -> "video"
+                            mime.startsWith("audio/") && name.startsWith("nova_voice_") -> "voice"
+                            mime.startsWith("audio/") -> "audio"
+                            else -> "file"
+                        }
+                        val mediaFeature = when (mediaKind) {
+                            "photo" -> "photo_sharing"
+                            "voice" -> "voice_messages"
                             else -> "file_sharing"
                         }
                         val mediaMessage = when (mediaFeature) {
@@ -401,12 +412,16 @@ class ServerService : Service() {
                             else -> "ارسال فایل توسط مدیر غیرفعال شده است"
                         }
                         if (!allowFeature(call, mediaFeature, mediaMessage)) return@post
+                        val limits = uploadLimits()
+                        val maxBytes = limits.optLong(mediaKind, 10L) * 1024L * 1024L
                         val encoded = input.optString("data")
-                        if (encoded.isBlank() || encoded.length > 14000000 || mime.isBlank()) {
-                            call.respondText("""{"error":"Choose a file under 10 MB"}""", ContentType.Application.Json, HttpStatusCode.BadRequest); return@post
+                        if (encoded.isBlank() || encoded.length > 70000000 || mime.isBlank()) {
+                            call.respondText(JSONObject().put("error", "داده فایل نامعتبر یا بیش از حد بزرگ است").put("maxMB", limits.optLong(mediaKind,10L)).toString(), ContentType.Application.Json, HttpStatusCode.BadRequest); return@post
                         }
                         val bytes = try { Base64.decode(encoded, Base64.DEFAULT) } catch (_: Exception) { byteArrayOf() }
-                        if (bytes.isEmpty() || bytes.size > 10 * 1024 * 1024) { call.respondText("""{"error":"File is empty or larger than 10 MB"}""", ContentType.Application.Json, HttpStatusCode.BadRequest); return@post }
+                        if (bytes.isEmpty() || bytes.size.toLong() > maxBytes) {
+                            call.respondText(JSONObject().put("error", "حجم فایل از محدودیت تعیین‌شده بیشتر است").put("maxMB", limits.optLong(mediaKind,10L)).toString(), ContentType.Application.Json, HttpStatusCode.PayloadTooLarge); return@post
+                        }
                         val allowed = when (targetType) {
                             "direct" -> recipient.isNotBlank() && database.readableDatabase.rawQuery("SELECT 1 FROM users WHERE username=? AND banned=0", arrayOf(recipient)).use { it.moveToFirst() }
                             "group" -> targetId.toLongOrNull()?.let { isGroupMember(it,user) } == true
@@ -654,6 +669,33 @@ class ServerService : Service() {
                     get("/admin/features") {
                         if (!requireOwner(call)) return@get
                         call.respondText(featureFlags().toString(), ContentType.Application.Json)
+                    }
+
+                    get("/admin/upload-limits") {
+                        if (!requireOwner(call)) return@get
+                        call.respondText(uploadLimits().toString(), ContentType.Application.Json)
+                    }
+
+                    post("/admin/upload-limits") {
+                        if (!requireOwner(call)) return@post
+                        val input = JSONObject(call.receiveText())
+                        val keys = setOf("photo", "video", "audio", "voice", "file")
+                        val db = database.writableDatabase
+                        keys.forEach { key ->
+                            if (input.has(key)) {
+                                val mb = input.optInt(key, -1)
+                                if (mb !in 1..50) {
+                                    call.respondText(JSONObject().put("error", "محدودیت هر نوع فایل باید بین ۱ تا ۵۰ مگابایت باشد").toString(), ContentType.Application.Json, HttpStatusCode.BadRequest)
+                                    return@post
+                                }
+                                val row = android.content.ContentValues().apply {
+                                    put("setting_key", "upload_limit_$key")
+                                    put("setting_value", mb.toString())
+                                }
+                                db.insertWithOnConflict("app_settings", null, row, SQLiteDatabase.CONFLICT_REPLACE)
+                            }
+                        }
+                        call.respondText(uploadLimits().toString(), ContentType.Application.Json)
                     }
 
                     post("/admin/features") {
@@ -1255,6 +1297,21 @@ class ServerService : Service() {
         cursor.use { while (it.moveToNext()) if (defaults.containsKey(it.getString(0))) defaults[it.getString(0)] = it.getString(1) == "1" }
         val result = JSONObject()
         defaults.forEach { (key, enabled) -> result.put(key, enabled) }
+        return result
+    }
+
+    private fun uploadLimits(): JSONObject {
+        val defaults = linkedMapOf("photo" to 10, "video" to 30, "audio" to 20, "voice" to 20, "file" to 10)
+        val cursor = database.readableDatabase.rawQuery("SELECT setting_key,setting_value FROM app_settings WHERE setting_key LIKE 'upload_limit_%'", null)
+        cursor.use {
+            while (it.moveToNext()) {
+                val key = it.getString(0).removePrefix("upload_limit_")
+                val value = it.getString(1).toIntOrNull()
+                if (defaults.containsKey(key) && value != null && value in 1..50) defaults[key] = value
+            }
+        }
+        val result = JSONObject()
+        defaults.forEach { (key, value) -> result.put(key, value) }
         return result
     }
 
