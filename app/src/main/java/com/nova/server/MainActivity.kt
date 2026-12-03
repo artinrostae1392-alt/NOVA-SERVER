@@ -111,8 +111,8 @@ private fun ServerRoot() {
     var reports by remember { mutableStateOf(listOf<String>()) }
     var stats by remember { mutableStateOf(JSONObject()) }
     var featureFlags by remember { mutableStateOf(JSONObject().put("text_messages",true).put("photo_sharing",true).put("file_sharing",true).put("voice_messages",true).put("audio_calls",true).put("video_calls",true).put("groups",true).put("channels",true)) }
-    var versionCode by remember { mutableStateOf("15") }
-    var versionName by remember { mutableStateOf("1.0.9" ) }
+    var versionCode by remember { mutableStateOf("16") }
+    var versionName by remember { mutableStateOf("1.1.0" ) }
     var releaseNotes by remember { mutableStateOf("بهبودها و رفع اشکال‌ها") }
     var apkData by remember { mutableStateOf<String?>(null) }
     var apkLabel by remember { mutableStateOf("انتخاب فایل APK") }
