@@ -380,6 +380,40 @@ private fun ServerRoot() {
                                     }
                                 }
                                 item { OutlinedTextField(target, { target = it }, Modifier.fillMaxWidth(), label = { Text("نام کاربری هدف") }, singleLine = true) }
+                                item {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(
+                                            onClick = {
+                                                busy = true
+                                                scope.launch {
+                                                    try {
+                                                        serverRequest("/admin/verified", "POST", JSONObject().put("username", target.trim()).put("verified", true), token)
+                                                        notice = "تیک آبی برای @" + target.trim() + " فعال شد"
+                                                        refreshUsers()
+                                                    } catch (e: Exception) { notice = e.message ?: "فعال‌سازی تیک آبی ناموفق بود" }
+                                                    busy = false
+                                                }
+                                            },
+                                            enabled = !busy && target.isNotBlank() && token != null,
+                                            modifier = Modifier.weight(1f)
+                                        ) { Icon(Icons.Filled.Verified, null); Spacer(Modifier.width(6.dp)); Text("دادن تیک آبی") }
+                                        OutlinedButton(
+                                            onClick = {
+                                                busy = true
+                                                scope.launch {
+                                                    try {
+                                                        serverRequest("/admin/verified", "POST", JSONObject().put("username", target.trim()).put("verified", false), token)
+                                                        notice = "تیک آبی @" + target.trim() + " برداشته شد"
+                                                        refreshUsers()
+                                                    } catch (e: Exception) { notice = e.message ?: "برداشتن تیک آبی ناموفق بود" }
+                                                    busy = false
+                                                }
+                                            },
+                                            enabled = !busy && target.isNotBlank() && token != null,
+                                            modifier = Modifier.weight(1f)
+                                        ) { Icon(Icons.Filled.VerifiedUser, null); Spacer(Modifier.width(6.dp)); Text("برداشتن تیک") }
+                                    }
+                                }
                                 item { OutlinedTextField(tag, { tag = it }, Modifier.fillMaxWidth(), label = { Text("برچسب کاربر") }, singleLine = true) }
                                 item {
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
