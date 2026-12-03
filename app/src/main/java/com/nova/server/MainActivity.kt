@@ -111,6 +111,12 @@ private fun ServerRoot() {
     var reports by remember { mutableStateOf(listOf<String>()) }
     var stats by remember { mutableStateOf(JSONObject()) }
     var featureFlags by remember { mutableStateOf(JSONObject().put("text_messages",true).put("photo_sharing",true).put("file_sharing",true).put("voice_messages",true).put("audio_calls",true).put("video_calls",true).put("groups",true).put("channels",true)) }
+    var uploadLimits by remember { mutableStateOf(JSONObject().put("photo",10).put("video",30).put("audio",20).put("voice",20).put("file",10)) }
+    var photoLimit by remember { mutableStateOf("10") }
+    var videoLimit by remember { mutableStateOf("30") }
+    var audioLimit by remember { mutableStateOf("20") }
+    var voiceLimit by remember { mutableStateOf("20") }
+    var fileLimit by remember { mutableStateOf("10") }
     var versionCode by remember { mutableStateOf("16") }
     var versionName by remember { mutableStateOf("1.1.0" ) }
     var releaseNotes by remember { mutableStateOf("بهبودها و رفع اشکال‌ها") }
@@ -182,8 +188,32 @@ private fun ServerRoot() {
     fun refreshFeatures() {
         val auth = token ?: return
         scope.launch {
-            try { featureFlags = JSONObject(serverRequest("/admin/features", token = auth)) }
-            catch (e: Exception) { notice = e.message ?: "دریافت تنظیمات قابلیت‌ها ناموفق بود" }
+            try {
+                featureFlags = JSONObject(serverRequest("/admin/features", token = auth))
+                uploadLimits = JSONObject(serverRequest("/admin/upload-limits", token = auth))
+                photoLimit = uploadLimits.optInt("photo",10).toString()
+                videoLimit = uploadLimits.optInt("video",30).toString()
+                audioLimit = uploadLimits.optInt("audio",20).toString()
+                voiceLimit = uploadLimits.optInt("voice",20).toString()
+                fileLimit = uploadLimits.optInt("file",10).toString()
+            } catch (e: Exception) { notice = e.message ?: "دریافت تنظیمات قابلیت‌ها ناموفق بود" }
+        }
+    }
+    fun saveUploadLimits() {
+        val auth = token ?: return
+        val values = listOf(photoLimit, videoLimit, audioLimit, voiceLimit, fileLimit).map { it.toIntOrNull() }
+        if (values.any { it == null || it !in 1..50 }) {
+            notice = "محدودیت‌ها باید عددی بین ۱ تا ۵۰ مگابایت باشند"
+            return
+        }
+        scope.launch {
+            busy = true
+            try {
+                uploadLimits = JSONObject(serverRequest("/admin/upload-limits", "POST",
+                    JSONObject().put("photo", values[0]!!).put("video", values[1]!!).put("audio", values[2]!!).put("voice", values[3]!!).put("file", values[4]!!), auth))
+                notice = "محدودیت حجم فایل‌ها ذخیره شد"
+            } catch (e: Exception) { notice = e.message ?: "ذخیره محدودیت‌ها ناموفق بود" }
+            busy = false
         }
     }
     fun setFeature(key: String, enabled: Boolean) {
@@ -655,6 +685,20 @@ private fun ServerRoot() {
                                                     )
                                                 }
                                             }
+                                        }
+                                    }
+                                }
+                                item {
+                                    Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
+                                        Column(Modifier.fillMaxWidth().padding(15.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                                            Text("محدودیت حجم ارسال", color = ServerInk, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                                            Text("حداکثر حجم هر فایل بر حسب مگابایت. مقدار مجاز: ۱ تا ۵۰ مگابایت؛ محدودیت در خود سرور بررسی می‌شود.", color = ServerMuted, fontSize = 11.sp)
+                                            OutlinedTextField(value = photoLimit, onValueChange = { photoLimit = it.filter(Char::isDigit).take(2) }, label = { Text("عکس و استیکر (MB)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                                            OutlinedTextField(value = videoLimit, onValueChange = { videoLimit = it.filter(Char::isDigit).take(2) }, label = { Text("ویدئو (MB)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                                            OutlinedTextField(value = audioLimit, onValueChange = { audioLimit = it.filter(Char::isDigit).take(2) }, label = { Text("فایل صوتی (MB)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                                            OutlinedTextField(value = voiceLimit, onValueChange = { voiceLimit = it.filter(Char::isDigit).take(2) }, label = { Text("پیام صوتی (MB)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                                            OutlinedTextField(value = fileLimit, onValueChange = { fileLimit = it.filter(Char::isDigit).take(2) }, label = { Text("سایر فایل‌ها (MB)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                                            Button(onClick = { saveUploadLimits() }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("ذخیره محدودیت‌ها") }
                                         }
                                     }
                                 }
