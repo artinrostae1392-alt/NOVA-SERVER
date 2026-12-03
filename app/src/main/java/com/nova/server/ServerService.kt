@@ -30,7 +30,7 @@ import android.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.SecretKeyFactory
 
-private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.db", null, 9) {
+private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.db", null, 10) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE users (username TEXT PRIMARY KEY, salt TEXT NOT NULL, password_hash TEXT NOT NULL, is_owner INTEGER NOT NULL DEFAULT 0, banned INTEGER NOT NULL DEFAULT 0, tags TEXT NOT NULL DEFAULT '', tag_colors TEXT NOT NULL DEFAULT '{}', owner_color TEXT NOT NULL DEFAULT '#5546A8', display_name TEXT NOT NULL DEFAULT '', phone_number TEXT NOT NULL DEFAULT '')")
         db.execSQL("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, recipient TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL)")
@@ -54,6 +54,7 @@ private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.d
         db.execSQL("CREATE INDEX auth_sessions_expiry ON auth_sessions(expires_at)")
         db.execSQL("CREATE TABLE message_hides (username TEXT NOT NULL, message_type TEXT NOT NULL, message_id INTEGER NOT NULL, PRIMARY KEY(username,message_type,message_id))")
         db.execSQL("CREATE TABLE conversation_hides (username TEXT NOT NULL, peer TEXT NOT NULL, hidden_at INTEGER NOT NULL, PRIMARY KEY(username,peer))")
+        db.execSQL("CREATE TABLE saved_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL, sender TEXT NOT NULL, body TEXT NOT NULL, original_time INTEGER NOT NULL, source_type TEXT NOT NULL, source_id TEXT NOT NULL, saved_at INTEGER NOT NULL)")
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
@@ -97,6 +98,9 @@ private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.d
         if (oldVersion < 9) {
             db.execSQL("CREATE TABLE IF NOT EXISTS message_hides (username TEXT NOT NULL, message_type TEXT NOT NULL, message_id INTEGER NOT NULL, PRIMARY KEY(username,message_type,message_id))")
             db.execSQL("CREATE TABLE IF NOT EXISTS conversation_hides (username TEXT NOT NULL, peer TEXT NOT NULL, hidden_at INTEGER NOT NULL, PRIMARY KEY(username,peer))")
+        }
+        if (oldVersion < 10) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS saved_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL, sender TEXT NOT NULL, body TEXT NOT NULL, original_time INTEGER NOT NULL, source_type TEXT NOT NULL, source_id TEXT NOT NULL, saved_at INTEGER NOT NULL)")
         }
     }
 }
@@ -685,6 +689,44 @@ class ServerService : Service() {
                             db.setTransactionSuccessful()
                         } finally { db.endTransaction() }
                         call.respondText(JSONObject().put("deleted",true).put("scope","everyone").toString(), ContentType.Application.Json)
+                    }
+
+
+                    post("/api/saved-messages") {
+                        val user = authenticated(call)
+                        if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@post }
+                        val input = JSONObject(call.receiveText())
+                        val body = input.optString("text").trim()
+                        val sender = input.optString("sender").trim().take(40).ifBlank { user }
+                        val sourceType = input.optString("sourceType").take(12).ifBlank { "direct" }
+                        val sourceId = input.optString("sourceId").take(80)
+                        val originalTime = input.optLong("originalTime", System.currentTimeMillis())
+                        if (body.isBlank() || body.length > 4000) { call.respondText("""{"error":"Saved message must be 1-4000 characters"}""", ContentType.Application.Json, HttpStatusCode.BadRequest); return@post }
+                        val values = android.content.ContentValues().apply {
+                            put("username",user); put("sender",sender); put("body",body); put("original_time",originalTime)
+                            put("source_type",sourceType); put("source_id",sourceId); put("saved_at",System.currentTimeMillis())
+                        }
+                        val id = database.writableDatabase.insert("saved_messages",null,values)
+                        call.respondText(JSONObject().put("saved",true).put("id",id).toString(),ContentType.Application.Json)
+                    }
+
+                    get("/api/saved-messages") {
+                        val user = authenticated(call)
+                        if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@get }
+                        val cursor = database.readableDatabase.rawQuery("SELECT id,sender,body,original_time,source_type,source_id,saved_at FROM saved_messages WHERE username=? ORDER BY id DESC LIMIT 500",arrayOf(user))
+                        val result = JSONArray()
+                        cursor.use { while(it.moveToNext()) result.put(JSONObject().put("id",it.getLong(0)).put("from",it.getString(1)).put("text",it.getString(2)).put("time",it.getLong(3)).put("sourceType",it.getString(4)).put("sourceId",it.getString(5)).put("savedAt",it.getLong(6))) }
+                        call.respondText(result.toString(),ContentType.Application.Json)
+                    }
+
+                    delete("/api/saved-messages/{id}") {
+                        val user = authenticated(call)
+                        if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@delete }
+                        val id = call.parameters["id"]?.toLongOrNull()
+                        if (id == null) { call.respondText("""{"error":"Invalid saved message"}""", ContentType.Application.Json, HttpStatusCode.BadRequest); return@delete }
+                        val changed = database.writableDatabase.delete("saved_messages","id=? AND username=?",arrayOf(id.toString(),user))
+                        if (changed == 0) call.respondText("""{"error":"Saved message not found"}""",ContentType.Application.Json,HttpStatusCode.NotFound)
+                        else call.respondText(JSONObject().put("deleted",true).toString(),ContentType.Application.Json)
                     }
 
                     post("/api/chats/{peer}/hide") {
