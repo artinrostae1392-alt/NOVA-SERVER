@@ -982,13 +982,14 @@ class ServerService : Service() {
                         val sql = """SELECT peer,
                             (SELECT display_name FROM users u WHERE u.username=peer),
                             (SELECT body FROM messages m WHERE (m.sender=? AND m.recipient=peer) OR (m.sender=peer AND m.recipient=?) ORDER BY m.id DESC LIMIT 1),
-                            (SELECT created_at FROM messages m WHERE (m.sender=? AND m.recipient=peer) OR (m.sender=peer AND m.recipient=?) ORDER BY m.id DESC LIMIT 1)
+                            (SELECT created_at FROM messages m WHERE (m.sender=? AND m.recipient=peer) OR (m.sender=peer AND m.recipient=?) ORDER BY m.id DESC LIMIT 1),
+                            (SELECT verified FROM users u WHERE u.username=peer)
                             FROM (SELECT recipient AS peer FROM messages WHERE sender=? UNION SELECT sender AS peer FROM messages WHERE recipient=?) p
                             WHERE NOT EXISTS (SELECT 1 FROM conversation_hides h WHERE h.username=? AND h.peer=p.peer AND h.hidden_at >= COALESCE((SELECT MAX(m.created_at) FROM messages m WHERE (m.sender=? AND m.recipient=p.peer) OR (m.sender=p.peer AND m.recipient=?)),0))
                             ORDER BY 4 DESC LIMIT 100"""
                         val cursor = database.readableDatabase.rawQuery(sql, arrayOf(user,user,user,user,user,user,user,user,user))
                         val result = JSONArray()
-                        cursor.use { while (it.moveToNext()) result.put(JSONObject().put("username",it.getString(0)).put("displayName",it.getString(1)?.ifBlank { it.getString(0) } ?: it.getString(0)).put("lastMessage",it.getString(2) ?: "").put("lastTime",it.getLong(3))) }
+                        cursor.use { while (it.moveToNext()) result.put(JSONObject().put("username",it.getString(0)).put("displayName",it.getString(1)?.ifBlank { it.getString(0) } ?: it.getString(0)).put("lastMessage",it.getString(2) ?: "").put("lastTime",it.getLong(3)).put("verified",it.getInt(4)==1)) }
                         call.respondText(result.toString(), ContentType.Application.Json)
                     }
 
