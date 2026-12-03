@@ -30,17 +30,17 @@ import android.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.SecretKeyFactory
 
-private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.db", null, 15) {
+private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.db", null, 16) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE users (username TEXT PRIMARY KEY, salt TEXT NOT NULL, password_hash TEXT NOT NULL, is_owner INTEGER NOT NULL DEFAULT 0, banned INTEGER NOT NULL DEFAULT 0, tags TEXT NOT NULL DEFAULT '', tag_colors TEXT NOT NULL DEFAULT '{}', owner_color TEXT NOT NULL DEFAULT '#5546A8', display_name TEXT NOT NULL DEFAULT '', phone_number TEXT NOT NULL DEFAULT '', verified INTEGER NOT NULL DEFAULT 0, bio TEXT NOT NULL DEFAULT '', muted INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, recipient TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL)")
         db.execSQL("CREATE INDEX messages_pair ON messages(sender, recipient, id)")
         db.execSQL("CREATE TABLE reports (id INTEGER PRIMARY KEY AUTOINCREMENT, reporter TEXT NOT NULL, reported TEXT NOT NULL, reason TEXT NOT NULL, details TEXT NOT NULL, created_at INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'open')")
-        db.execSQL("CREATE TABLE chat_groups (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, owner TEXT NOT NULL, created_at INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE chat_groups (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, owner TEXT NOT NULL, created_at INTEGER NOT NULL, avatar_media_id INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE TABLE group_members (group_id INTEGER NOT NULL, username TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'member', joined_at INTEGER NOT NULL, PRIMARY KEY(group_id,username))")
         db.execSQL("CREATE TABLE group_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, group_id INTEGER NOT NULL, sender TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL)")
         db.execSQL("CREATE INDEX group_messages_group ON group_messages(group_id,id)")
-        db.execSQL("CREATE TABLE channels (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', owner TEXT NOT NULL, created_at INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE channels (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', owner TEXT NOT NULL, created_at INTEGER NOT NULL, avatar_media_id INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE TABLE channel_members (channel_id INTEGER NOT NULL, username TEXT NOT NULL, joined_at INTEGER NOT NULL, PRIMARY KEY(channel_id,username))")
         db.execSQL("CREATE TABLE channel_posts (id INTEGER PRIMARY KEY AUTOINCREMENT, channel_id INTEGER NOT NULL, sender TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL)")
         db.execSQL("CREATE INDEX channel_posts_channel ON channel_posts(channel_id,id)")
@@ -122,6 +122,10 @@ private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.d
         }
         if (oldVersion < 15) {
             db.execSQL("CREATE TABLE IF NOT EXISTS app_settings (setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL)")
+        }
+        if (oldVersion < 16) {
+            db.execSQL("ALTER TABLE chat_groups ADD COLUMN avatar_media_id INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE channels ADD COLUMN avatar_media_id INTEGER NOT NULL DEFAULT 0")
         }
     }
 }
@@ -407,6 +411,8 @@ class ServerService : Service() {
                             "direct" -> recipient.isNotBlank() && database.readableDatabase.rawQuery("SELECT 1 FROM users WHERE username=? AND banned=0", arrayOf(recipient)).use { it.moveToFirst() }
                             "group" -> targetId.toLongOrNull()?.let { isGroupMember(it,user) } == true
                             "channel" -> targetId.toLongOrNull()?.let { id -> database.readableDatabase.rawQuery("SELECT owner FROM channels WHERE id=?",arrayOf(id.toString())).use { it.moveToFirst() && it.getString(0)==user } } == true
+                            "group_avatar" -> targetId.toLongOrNull()?.let { id -> database.readableDatabase.rawQuery("SELECT owner FROM chat_groups WHERE id=?",arrayOf(id.toString())).use { it.moveToFirst() && it.getString(0)==user } } == true
+                            "channel_avatar" -> targetId.toLongOrNull()?.let { id -> database.readableDatabase.rawQuery("SELECT owner FROM channels WHERE id=?",arrayOf(id.toString())).use { it.moveToFirst() && it.getString(0)==user } } == true
                             "discussion" -> targetId.toLongOrNull()?.let { id -> isChannelMember(id,user) } == true
                             else -> false
                         }
@@ -426,7 +432,11 @@ class ServerService : Service() {
                         }
                         val marker = if (asSticker) "[[sticker:$mediaId]]" else "[[media:$mediaId]]"
                         val stamp = System.currentTimeMillis()
-                        when(targetType) {
+                        if (targetType == "group_avatar") {
+                            database.writableDatabase.execSQL("UPDATE chat_groups SET avatar_media_id=? WHERE id=?", arrayOf(mediaId, targetId.toLong()))
+                        } else if (targetType == "channel_avatar") {
+                            database.writableDatabase.execSQL("UPDATE channels SET avatar_media_id=? WHERE id=?", arrayOf(mediaId, targetId.toLong()))
+                        } else when(targetType) {
                             "direct" -> {
                                 val m=android.content.ContentValues().apply { put("sender",user); put("recipient",recipient); put("body",marker); put("created_at",stamp) }
                                 database.writableDatabase.insert("messages",null,m)
@@ -467,7 +477,9 @@ class ServerService : Service() {
                             allowed = sender==user || when(type) {
                                 "direct" -> user==recipient
                                 "group" -> target.toLongOrNull()?.let { gid -> isGroupMember(gid,user) } == true
+                                "group_avatar" -> target.toLongOrNull()?.let { gid -> isGroupMember(gid,user) } == true
                                 "channel","discussion" -> target.toLongOrNull()?.let { cid -> isChannelMember(cid,user) } == true
+                                "channel_avatar" -> target.toLongOrNull()?.let { cid -> isChannelMember(cid,user) } == true
                                 else -> false
                             }
                         } }
@@ -725,9 +737,9 @@ class ServerService : Service() {
                     get("/api/groups") {
                         val user = authenticated(call)
                         if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@get }
-                        val cursor = database.readableDatabase.rawQuery("SELECT g.id,g.name,g.owner,(SELECT COUNT(*) FROM group_members m WHERE m.group_id=g.id) FROM chat_groups g JOIN group_members mine ON mine.group_id=g.id WHERE mine.username=? ORDER BY g.id DESC", arrayOf(user))
+                        val cursor = database.readableDatabase.rawQuery("SELECT g.id,g.name,g.owner,(SELECT COUNT(*) FROM group_members m WHERE m.group_id=g.id),g.avatar_media_id FROM chat_groups g JOIN group_members mine ON mine.group_id=g.id WHERE mine.username=? ORDER BY g.id DESC", arrayOf(user))
                         val result = JSONArray()
-                        cursor.use { while (it.moveToNext()) result.put(JSONObject().put("id",it.getLong(0)).put("name",it.getString(1)).put("owner",it.getString(2)).put("members",it.getInt(3))) }
+                        cursor.use { while (it.moveToNext()) result.put(JSONObject().put("id",it.getLong(0)).put("name",it.getString(1)).put("owner",it.getString(2)).put("members",it.getInt(3)).put("avatarMediaId",it.getLong(4))) }
                         call.respondText(result.toString(), ContentType.Application.Json)
                     }
 
@@ -789,9 +801,9 @@ class ServerService : Service() {
                     get("/api/channels") {
                         val user=authenticated(call)
                         if(user==null){call.respondText("""{"error":"Authentication required"}""",ContentType.Application.Json,HttpStatusCode.Unauthorized);return@get}
-                        val cursor=database.readableDatabase.rawQuery("SELECT c.id,c.name,c.description,c.owner,(SELECT COUNT(*) FROM channel_members m WHERE m.channel_id=c.id),EXISTS(SELECT 1 FROM channel_members mine WHERE mine.channel_id=c.id AND mine.username=?) FROM channels c ORDER BY c.id DESC",arrayOf(user))
+                        val cursor=database.readableDatabase.rawQuery("SELECT c.id,c.name,c.description,c.owner,(SELECT COUNT(*) FROM channel_members m WHERE m.channel_id=c.id),EXISTS(SELECT 1 FROM channel_members mine WHERE mine.channel_id=c.id AND mine.username=?),c.avatar_media_id FROM channels c ORDER BY c.id DESC",arrayOf(user))
                         val result=JSONArray()
-                        cursor.use{while(it.moveToNext())result.put(JSONObject().put("id",it.getLong(0)).put("name",it.getString(1)).put("description",it.getString(2)).put("owner",it.getString(3)).put("members",it.getInt(4)).put("joined",it.getInt(5)==1))}
+                        cursor.use{while(it.moveToNext())result.put(JSONObject().put("id",it.getLong(0)).put("name",it.getString(1)).put("description",it.getString(2)).put("owner",it.getString(3)).put("members",it.getInt(4)).put("joined",it.getInt(5)==1).put("avatarMediaId",it.getLong(6)))}
                         call.respondText(result.toString(),ContentType.Application.Json)
                     }
 
