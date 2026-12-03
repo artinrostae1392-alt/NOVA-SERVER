@@ -499,7 +499,7 @@ private fun ServerRoot() {
                                                 Spacer(Modifier.width(9.dp))
                                                 Column(Modifier.weight(1f)) {
                                                     Text(user.optString("displayName").ifBlank { user.optString("username") }, color = ServerInk, fontWeight = FontWeight.SemiBold)
-                                                    Text("@" + user.optString("username") + "  ·  " + if (user.optBoolean("owner")) "صاحب برنامه" else if (user.optBoolean("banned")) "مسدود" else "کاربر", color = ServerMuted, fontSize = 11.sp)
+                                                    Text("@" + user.optString("username") + "  ·  " + if (user.optBoolean("owner")) "صاحب برنامه" else if (user.optBoolean("banned")) "مسدود" else if (user.optBoolean("muted")) "بی‌صدا" else "کاربر", color = ServerMuted, fontSize = 11.sp)
                                                 }
                                                 if (user.optBoolean("verified")) Icon(Icons.Filled.Verified, "تأییدشده", tint = Color(0xFF2795E9))
                                             }
@@ -518,6 +518,42 @@ private fun ServerRoot() {
                                                 enabled = !busy && token != null,
                                                 modifier = Modifier.fillMaxWidth()
                                             ) { Icon(Icons.Filled.Key, null); Spacer(Modifier.width(6.dp)); Text("بازنشانی رمز حساب") }
+                                            if (!user.optBoolean("owner")) {
+                                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    OutlinedButton(
+                                                        onClick = {
+                                                            val next = !user.optBoolean("banned")
+                                                            busy = true
+                                                            scope.launch {
+                                                                try {
+                                                                    serverRequest("/admin/ban", "POST", JSONObject().put("username", user.optString("username")).put("banned", next), token)
+                                                                    notice = if (next) "کاربر مسدود شد" else "مسدودیت کاربر برداشته شد"
+                                                                    refreshUsers()
+                                                                } catch (e: Exception) { notice = e.message ?: "تغییر وضعیت مسدودیت ناموفق بود" }
+                                                                busy = false
+                                                            }
+                                                        },
+                                                        enabled = !busy && token != null,
+                                                        modifier = Modifier.weight(1f)
+                                                    ) { Text(if (user.optBoolean("banned")) "رفع مسدودیت" else "مسدود کردن") }
+                                                    OutlinedButton(
+                                                        onClick = {
+                                                            val next = !user.optBoolean("muted")
+                                                            busy = true
+                                                            scope.launch {
+                                                                try {
+                                                                    serverRequest("/admin/mute", "POST", JSONObject().put("username", user.optString("username")).put("muted", next), token)
+                                                                    notice = if (next) "ارسال پیام کاربر محدود شد" else "محدودیت پیام کاربر برداشته شد"
+                                                                    refreshUsers()
+                                                                } catch (e: Exception) { notice = e.message ?: "تغییر وضعیت سکوت ناموفق بود" }
+                                                                busy = false
+                                                            }
+                                                        },
+                                                        enabled = !busy && token != null,
+                                                        modifier = Modifier.weight(1f)
+                                                    ) { Text(if (user.optBoolean("muted")) "رفع سکوت" else "بی‌صدا کردن") }
+                                                }
+                                            }
                                         }
                                     }
                                 }
