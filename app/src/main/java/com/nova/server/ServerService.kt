@@ -399,15 +399,29 @@ class ServerService : Service() {
                     post("/admin/owner") {
                         val input = JSONObject(call.receiveText())
                         val username = input.optString("username").trim().lowercase()
+                        val password = input.optString("password")
                         val ownerExists = database.readableDatabase.rawQuery("SELECT 1 FROM users WHERE is_owner=1 LIMIT 1", null).use { it.moveToFirst() }
                         if (ownerExists) {
                             call.respondText("""{"error":"Owner has already been assigned"}""", ContentType.Application.Json, HttpStatusCode.Conflict)
                             return@post
                         }
+                        val account = database.readableDatabase.rawQuery("SELECT salt,password_hash,banned FROM users WHERE username=?", arrayOf(username))
+                        var validAccount = false
+                        account.use {
+                            if (it.moveToFirst()) {
+                                validAccount = password.isNotBlank() &&
+                                    passwordHash(password, it.getString(0).hexToBytes()) == it.getString(1) &&
+                                    it.getInt(2) == 0
+                            }
+                        }
+                        if (!validAccount) {
+                            call.respondText("""{"error":"نام کاربری یا گذرواژه مدیر معتبر نیست"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized)
+                            return@post
+                        }
                         val values = android.content.ContentValues().apply { put("is_owner", 1) }
-                        val changed = database.writableDatabase.update("users", values, "username=?", arrayOf(username))
+                        val changed = database.writableDatabase.update("users", values, "username=? AND is_owner=0", arrayOf(username))
                         if (changed == 0) {
-                            call.respondText("""{"error":"User not found"}""", ContentType.Application.Json, HttpStatusCode.NotFound)
+                            call.respondText("""{"error":"حساب مدیر پیدا نشد یا قبلاً تعیین شده است"}""", ContentType.Application.Json, HttpStatusCode.Conflict)
                         } else {
                             val token = issueSession(username)
                             call.respondText(JSONObject().put("owner", username).put("token", token).toString(), ContentType.Application.Json)
