@@ -30,9 +30,9 @@ import android.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.SecretKeyFactory
 
-private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.db", null, 12) {
+private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.db", null, 13) {
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE users (username TEXT PRIMARY KEY, salt TEXT NOT NULL, password_hash TEXT NOT NULL, is_owner INTEGER NOT NULL DEFAULT 0, banned INTEGER NOT NULL DEFAULT 0, tags TEXT NOT NULL DEFAULT '', tag_colors TEXT NOT NULL DEFAULT '{}', owner_color TEXT NOT NULL DEFAULT '#5546A8', display_name TEXT NOT NULL DEFAULT '', phone_number TEXT NOT NULL DEFAULT '', verified INTEGER NOT NULL DEFAULT 0)")
+        db.execSQL("CREATE TABLE users (username TEXT PRIMARY KEY, salt TEXT NOT NULL, password_hash TEXT NOT NULL, is_owner INTEGER NOT NULL DEFAULT 0, banned INTEGER NOT NULL DEFAULT 0, tags TEXT NOT NULL DEFAULT '', tag_colors TEXT NOT NULL DEFAULT '{}', owner_color TEXT NOT NULL DEFAULT '#5546A8', display_name TEXT NOT NULL DEFAULT '', phone_number TEXT NOT NULL DEFAULT '', verified INTEGER NOT NULL DEFAULT 0, bio TEXT NOT NULL DEFAULT '')")
         db.execSQL("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, recipient TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL)")
         db.execSQL("CREATE INDEX messages_pair ON messages(sender, recipient, id)")
         db.execSQL("CREATE TABLE reports (id INTEGER PRIMARY KEY AUTOINCREMENT, reporter TEXT NOT NULL, reported TEXT NOT NULL, reason TEXT NOT NULL, details TEXT NOT NULL, created_at INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'open')")
@@ -112,6 +112,9 @@ private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.d
             db.execSQL("CREATE TABLE IF NOT EXISTS support_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, recipient TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL)")
             db.execSQL("CREATE INDEX IF NOT EXISTS support_messages_recipient ON support_messages(recipient,id)")
             db.execSQL("ALTER TABLE users ADD COLUMN verified INTEGER NOT NULL DEFAULT 0")
+        }
+        if (oldVersion < 13) {
+            db.execSQL("ALTER TABLE users ADD COLUMN bio TEXT NOT NULL DEFAULT ''")
         }
     }
 }
@@ -508,12 +511,12 @@ class ServerService : Service() {
 
                     get("/admin/users") {
                         if (!requireOwner(call)) return@get
-                        val cursor = database.readableDatabase.rawQuery("SELECT username,is_owner,banned,tags,verified FROM users ORDER BY username", null)
+                        val cursor = database.readableDatabase.rawQuery("SELECT username,is_owner,banned,tags,verified,display_name FROM users ORDER BY username", null)
                         val result = JSONArray()
                         cursor.use {
                             while (it.moveToNext()) result.put(JSONObject().put("username", it.getString(0))
                                 .put("owner", it.getInt(1) == 1).put("banned", it.getInt(2) == 1)
-                                .put("tags", JSONArray(it.getString(3).split('|').filter { tag -> tag.isNotBlank() })).put("verified", it.getInt(4) == 1))
+                                .put("tags", JSONArray(it.getString(3).split('|').filter { tag -> tag.isNotBlank() })).put("verified", it.getInt(4) == 1).put("displayName", it.getString(5)))
                         }
                         call.respondText(result.toString(), ContentType.Application.Json)
                     }
@@ -542,6 +545,29 @@ class ServerService : Service() {
                         val values = android.content.ContentValues().apply { put("tags", tags); put("tag_colors", colorMap.toString()) }
                         database.writableDatabase.update("users", values, "username=?", arrayOf(username))
                         call.respondText(JSONObject().put("username", username).put("tags", JSONArray(tags.split('|').filter { it.isNotBlank() })).put("tagColors", colorMap).toString(), ContentType.Application.Json)
+                    }
+
+                    post("/admin/users/reset-password") {
+                        if (!requireOwner(call)) return@post
+                        val input = JSONObject(call.receiveText())
+                        val username = input.optString("username").trim().lowercase()
+                        if (username.isBlank()) {
+                            call.respondText("""{"error":"Username required"}""", ContentType.Application.Json, HttpStatusCode.BadRequest)
+                            return@post
+                        }
+                        val alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
+                        val temporaryPassword = (1..14).map { alphabet[SecureRandom().nextInt(alphabet.length)] }.joinToString("")
+                        val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
+                        val values = android.content.ContentValues().apply {
+                            put("salt", salt.toHex())
+                            put("password_hash", passwordHash(temporaryPassword, salt))
+                        }
+                        val changed = database.writableDatabase.update("users", values, "username=?", arrayOf(username))
+                        if (changed == 0) {
+                            call.respondText("""{"error":"User not found"}""", ContentType.Application.Json, HttpStatusCode.NotFound)
+                        } else {
+                            call.respondText(JSONObject().put("username", username).put("temporaryPassword", temporaryPassword).put("reset", true).toString(), ContentType.Application.Json)
+                        }
                     }
 
                     post("/admin/verified") {
@@ -1014,6 +1040,7 @@ class ServerService : Service() {
                         val input = JSONObject(call.receiveText())
                         val displayName = input.optString("displayName").trim()
                         val phoneNumber = input.optString("phoneNumber").trim()
+                        val bio = input.optString("bio").trim().take(160)
                         if (displayName.isBlank() || displayName.length > 32) {
                             call.respondText("""{"error":"Display name must be 1-32 characters"}""", ContentType.Application.Json, HttpStatusCode.BadRequest)
                             return@post
@@ -1025,6 +1052,7 @@ class ServerService : Service() {
                         val values = android.content.ContentValues().apply {
                             put("display_name", displayName)
                             put("phone_number", phoneNumber)
+                            put("bio", bio)
                         }
                         database.writableDatabase.update("users", values, "username=?", arrayOf(username))
                         call.respondText(profile(username).toString(), ContentType.Application.Json)
@@ -1037,7 +1065,7 @@ class ServerService : Service() {
                             return@get
                         }
                         val cursor = database.readableDatabase.rawQuery(
-                            "SELECT is_owner,banned,tags,tag_colors,owner_color,display_name,verified FROM users WHERE username=?",
+                            "SELECT is_owner,banned,tags,tag_colors,owner_color,display_name,verified,bio FROM users WHERE username=?",
                             arrayOf(username)
                         )
                         cursor.use {
@@ -1056,6 +1084,7 @@ class ServerService : Service() {
                                         .put("tagColors", colors)
                                         .put("ownerColor", it.getString(4))
                                         .put("verified", it.getInt(6) == 1)
+                                        .put("bio", it.getString(7))
                                         .toString(),
                                     ContentType.Application.Json
                                 )
@@ -1114,8 +1143,8 @@ class ServerService : Service() {
     private fun isChannelMember(id: Long, username: String): Boolean = database.readableDatabase.rawQuery("SELECT 1 FROM channel_members WHERE channel_id=? AND username=?", arrayOf(id.toString(),username)).use { it.moveToFirst() }
 
     private fun profile(username: String): JSONObject {
-        val cursor = database.readableDatabase.rawQuery("SELECT is_owner,banned,tags,tag_colors,owner_color,display_name,phone_number,verified FROM users WHERE username=?", arrayOf(username))
-        cursor.use { if (it.moveToFirst()) return JSONObject().put("username", username).put("displayName", it.getString(5).ifBlank { username }).put("phoneNumber", it.getString(6)).put("owner", it.getInt(0) == 1).put("banned", it.getInt(1) == 1).put("tags", JSONArray(it.getString(2).split('|').filter { tag -> tag.isNotBlank() })).put("tagColors", JSONObject(it.getString(3))).put("ownerColor", it.getString(4)).put("verified", it.getInt(7) == 1) }
+        val cursor = database.readableDatabase.rawQuery("SELECT is_owner,banned,tags,tag_colors,owner_color,display_name,phone_number,verified,bio FROM users WHERE username=?", arrayOf(username))
+        cursor.use { if (it.moveToFirst()) return JSONObject().put("username", username).put("displayName", it.getString(5).ifBlank { username }).put("phoneNumber", it.getString(6)).put("owner", it.getInt(0) == 1).put("banned", it.getInt(1) == 1).put("tags", JSONArray(it.getString(2).split('|').filter { tag -> tag.isNotBlank() })).put("tagColors", JSONObject(it.getString(3))).put("ownerColor", it.getString(4)).put("verified", it.getInt(7) == 1).put("bio", it.getString(8)) }
         return JSONObject().put("username", username).put("owner", false).put("tags", JSONArray())
     }
 
