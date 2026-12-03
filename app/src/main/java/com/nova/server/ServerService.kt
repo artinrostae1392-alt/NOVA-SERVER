@@ -754,18 +754,34 @@ class ServerService : Service() {
 
                     get("/api/profile") {
                         val username = call.request.queryParameters["username"]?.trim()?.lowercase().orEmpty()
-                        if (username.isBlank()) { call.respondText("""{"error":"Username required"}""", ContentType.Application.Json, HttpStatusCode.BadRequest); return@get }
-                        val cursor = database.readableDatabase.rawQuery("SELECT is_owner,banned,tags,tag_colors,owner_color FROM users WHERE username=?", arrayOf(username))
-                        cursor.use {
-                            if (!it.moveToFirst()) call.respondText("""{"error":"User not found"}""", ContentType.Application.Json, HttpStatusCode.NotFound)
-                            else call.respondText(JSONObject().put("username",username).put("owner",it.getInt(0)==1).put("banned",it.getInt(1)==1).put("tags",JSONArray(it.getString(2).split('|').filter { tag -> tag.isNotBlank() })).toString(), ContentType.Application.Json)
+                        if (username.isBlank()) {
+                            call.respondText("""{"error":"Username required"}""", ContentType.Application.Json, HttpStatusCode.BadRequest)
+                            return@get
                         }
-                    }
-
-                    get("/api/profile") {
-                        val username = call.request.queryParameters["username"]?.trim()?.lowercase().orEmpty()
-                        if (username.isBlank()) { call.respondText("""{"error":"Username required"}""", ContentType.Application.Json, HttpStatusCode.BadRequest); return@get }
-                        call.respondText(profile(username).toString(), ContentType.Application.Json)
+                        val cursor = database.readableDatabase.rawQuery(
+                            "SELECT is_owner,banned,tags,tag_colors,owner_color,display_name FROM users WHERE username=?",
+                            arrayOf(username)
+                        )
+                        cursor.use {
+                            if (!it.moveToFirst()) {
+                                call.respondText("""{"error":"User not found"}""", ContentType.Application.Json, HttpStatusCode.NotFound)
+                            } else {
+                                val tags = JSONArray(it.getString(2).split('|').filter { tag -> tag.isNotBlank() })
+                                val colors = JSONObject(it.getString(3))
+                                call.respondText(
+                                    JSONObject()
+                                        .put("username", username)
+                                        .put("displayName", it.getString(5).ifBlank { username })
+                                        .put("owner", it.getInt(0) == 1)
+                                        .put("banned", it.getInt(1) == 1)
+                                        .put("tags", tags)
+                                        .put("tagColors", colors)
+                                        .put("ownerColor", it.getString(4))
+                                        .toString(),
+                                    ContentType.Application.Json
+                                )
+                            }
+                        }
                     }
 
                     post("/api/reports") {
