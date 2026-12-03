@@ -30,9 +30,9 @@ import android.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.SecretKeyFactory
 
-private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.db", null, 13) {
+private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.db", null, 14) {
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE users (username TEXT PRIMARY KEY, salt TEXT NOT NULL, password_hash TEXT NOT NULL, is_owner INTEGER NOT NULL DEFAULT 0, banned INTEGER NOT NULL DEFAULT 0, tags TEXT NOT NULL DEFAULT '', tag_colors TEXT NOT NULL DEFAULT '{}', owner_color TEXT NOT NULL DEFAULT '#5546A8', display_name TEXT NOT NULL DEFAULT '', phone_number TEXT NOT NULL DEFAULT '', verified INTEGER NOT NULL DEFAULT 0, bio TEXT NOT NULL DEFAULT '')")
+        db.execSQL("CREATE TABLE users (username TEXT PRIMARY KEY, salt TEXT NOT NULL, password_hash TEXT NOT NULL, is_owner INTEGER NOT NULL DEFAULT 0, banned INTEGER NOT NULL DEFAULT 0, tags TEXT NOT NULL DEFAULT '', tag_colors TEXT NOT NULL DEFAULT '{}', owner_color TEXT NOT NULL DEFAULT '#5546A8', display_name TEXT NOT NULL DEFAULT '', phone_number TEXT NOT NULL DEFAULT '', verified INTEGER NOT NULL DEFAULT 0, bio TEXT NOT NULL DEFAULT '', muted INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, recipient TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL)")
         db.execSQL("CREATE INDEX messages_pair ON messages(sender, recipient, id)")
         db.execSQL("CREATE TABLE reports (id INTEGER PRIMARY KEY AUTOINCREMENT, reporter TEXT NOT NULL, reported TEXT NOT NULL, reason TEXT NOT NULL, details TEXT NOT NULL, created_at INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'open')")
@@ -115,6 +115,9 @@ private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.d
         }
         if (oldVersion < 13) {
             db.execSQL("ALTER TABLE users ADD COLUMN bio TEXT NOT NULL DEFAULT ''")
+        }
+        if (oldVersion < 14) {
+            db.execSQL("ALTER TABLE users ADD COLUMN muted INTEGER NOT NULL DEFAULT 0")
         }
     }
 }
@@ -362,7 +365,8 @@ class ServerService : Service() {
                     post("/api/media") {
                         val user = authenticated(call)
                         if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@post }
-                        val input = JSONObject(call.receiveText())
+
+                        if (!allowMessaging(call, user)) return@post                        val input = JSONObject(call.receiveText())
                         val targetType = input.optString("targetType").lowercase()
                         val recipient = input.optString("recipient").trim().lowercase()
                         val targetId = input.optString("targetId").trim()
@@ -511,12 +515,12 @@ class ServerService : Service() {
 
                     get("/admin/users") {
                         if (!requireOwner(call)) return@get
-                        val cursor = database.readableDatabase.rawQuery("SELECT username,is_owner,banned,tags,verified,display_name FROM users ORDER BY username", null)
+                        val cursor = database.readableDatabase.rawQuery("SELECT username,is_owner,banned,tags,verified,display_name,muted FROM users ORDER BY username", null)
                         val result = JSONArray()
                         cursor.use {
                             while (it.moveToNext()) result.put(JSONObject().put("username", it.getString(0))
                                 .put("owner", it.getInt(1) == 1).put("banned", it.getInt(2) == 1)
-                                .put("tags", JSONArray(it.getString(3).split('|').filter { tag -> tag.isNotBlank() })).put("verified", it.getInt(4) == 1).put("displayName", it.getString(5)))
+                                .put("tags", JSONArray(it.getString(3).split('|').filter { tag -> tag.isNotBlank() })).put("verified", it.getInt(4) == 1).put("displayName", it.getString(5)).put("muted", it.getInt(6) == 1))
                         }
                         call.respondText(result.toString(), ContentType.Application.Json)
                     }
@@ -629,6 +633,22 @@ class ServerService : Service() {
                         }
                     }
 
+                    post("/admin/mute") {
+                        if (!requireOwner(call)) return@post
+                        val input = JSONObject(call.receiveText())
+                        val username = input.optString("username").trim().lowercase()
+                        val muted = input.optBoolean("muted", true)
+                        val isOwner = database.readableDatabase.rawQuery("SELECT is_owner FROM users WHERE username=?", arrayOf(username)).use { it.moveToFirst() && it.getInt(0) == 1 }
+                        if (isOwner) {
+                            call.respondText("""{"error":"Owner account cannot be muted"}""", ContentType.Application.Json, HttpStatusCode.Forbidden)
+                            return@post
+                        }
+                        val values = android.content.ContentValues().apply { put("muted", if (muted) 1 else 0) }
+                        val changed = database.writableDatabase.update("users", values, "username=?", arrayOf(username))
+                        if (changed == 0) call.respondText("""{"error":"User not found"}""", ContentType.Application.Json, HttpStatusCode.NotFound)
+                        else call.respondText(JSONObject().put("username", username).put("muted", muted).toString(), ContentType.Application.Json)
+                    }
+
                     get("/admin/reports") {
                         if (!requireOwner(call)) return@get
                         val cursor = database.readableDatabase.rawQuery("SELECT id,reporter,reported,reason,details,created_at,status FROM reports ORDER BY id DESC LIMIT 200", null)
@@ -677,7 +697,8 @@ class ServerService : Service() {
                     post("/api/groups/{id}/messages") {
                         val user = authenticated(call)
                         if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@post }
-                        val id = call.parameters["id"]?.toLongOrNull()
+
+                        if (!allowMessaging(call, user)) return@post                        val id = call.parameters["id"]?.toLongOrNull()
                         if (id == null || !isGroupMember(id,user)) { call.respondText("""{"error":"Group not found or access denied"}""", ContentType.Application.Json, HttpStatusCode.Forbidden); return@post }
                         val body = JSONObject(call.receiveText()).optString("text").trim()
                         if (body.isBlank() || body.length>4000) { call.respondText("""{"error":"Message must be 1-4000 characters"}""", ContentType.Application.Json, HttpStatusCode.BadRequest); return@post }
@@ -732,7 +753,8 @@ class ServerService : Service() {
                     post("/api/channels/{id}/discussion/messages") {
                         val user=authenticated(call)
                         if(user==null){call.respondText("""{"error":"Authentication required"}""",ContentType.Application.Json,HttpStatusCode.Unauthorized);return@post}
-                        val id=call.parameters["id"]?.toLongOrNull()
+
+                        if (!allowMessaging(call, user)) return@post                        val id=call.parameters["id"]?.toLongOrNull()
                         if(id==null||!isChannelMember(id,user)){call.respondText("""{"error":"Join the channel to use its discussion"}""",ContentType.Application.Json,HttpStatusCode.Forbidden);return@post}
                         val body=JSONObject(call.receiveText()).optString("text").trim()
                         if(body.isBlank()||body.length>4000){call.respondText("""{"error":"Message must be 1-4000 characters"}""",ContentType.Application.Json,HttpStatusCode.BadRequest);return@post}
@@ -756,7 +778,8 @@ class ServerService : Service() {
                     post("/api/channels/{id}/posts") {
                         val user=authenticated(call)
                         if(user==null){call.respondText("""{"error":"Authentication required"}""",ContentType.Application.Json,HttpStatusCode.Unauthorized);return@post}
-                        val id=call.parameters["id"]?.toLongOrNull()
+
+                        if (!allowMessaging(call, user)) return@post                        val id=call.parameters["id"]?.toLongOrNull()
                         if(id==null){call.respondText("""{"error":"Invalid channel"}""",ContentType.Application.Json,HttpStatusCode.BadRequest);return@post}
                         val owner=database.readableDatabase.rawQuery("SELECT owner FROM channels WHERE id=?",arrayOf(id.toString())).use{it.moveToFirst()&&it.getString(0)==user}
                         if(!owner){call.respondText("""{"error":"Only channel owner can publish"}""",ContentType.Application.Json,HttpStatusCode.Forbidden);return@post}
@@ -1114,7 +1137,8 @@ class ServerService : Service() {
                     post("/api/messages") {
                         val user = authenticated(call)
                         if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@post }
-                        val input = JSONObject(call.receiveText())
+
+                        if (!allowMessaging(call, user)) return@post                        val input = JSONObject(call.receiveText())
                         val recipient = input.optString("to").trim().lowercase()
                         val body = input.optString("text").trim()
                         if (recipient.isBlank() || body.isBlank() || body.length > 4000) {
@@ -1141,6 +1165,15 @@ class ServerService : Service() {
             }.start(wait = false)
         }
         return START_STICKY
+    }
+
+    private fun isMuted(username: String): Boolean =
+        database.readableDatabase.rawQuery("SELECT muted FROM users WHERE username=?", arrayOf(username)).use { it.moveToFirst() && it.getInt(0) == 1 }
+
+    private suspend fun allowMessaging(call: ApplicationCall, username: String): Boolean {
+        if (!isMuted(username)) return true
+        call.respondText("""{"error":"ارسال پیام برای این حساب موقتاً غیرفعال شده است"}""", ContentType.Application.Json, HttpStatusCode.Forbidden)
+        return false
     }
 
     private fun isGroupMember(id: Long, username: String): Boolean = database.readableDatabase.rawQuery("SELECT 1 FROM group_members WHERE group_id=? AND username=?", arrayOf(id.toString(),username)).use { it.moveToFirst() }
