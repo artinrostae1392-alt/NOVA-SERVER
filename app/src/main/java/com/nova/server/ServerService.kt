@@ -1240,6 +1240,32 @@ class ServerService : Service() {
         return START_STICKY
     }
 
+    private fun featureFlags(): JSONObject {
+        val defaults = linkedMapOf(
+            "text_messages" to true,
+            "photo_sharing" to true,
+            "file_sharing" to true,
+            "voice_messages" to true,
+            "audio_calls" to true,
+            "video_calls" to true,
+            "groups" to true,
+            "channels" to true
+        )
+        val cursor = database.readableDatabase.rawQuery("SELECT setting_key,setting_value FROM app_settings", null)
+        cursor.use { while (it.moveToNext()) if (defaults.containsKey(it.getString(0))) defaults[it.getString(0)] = it.getString(1) == "1" }
+        val result = JSONObject()
+        defaults.forEach { (key, enabled) -> result.put(key, enabled) }
+        return result
+    }
+
+    private fun featureEnabled(key: String): Boolean = featureFlags().optBoolean(key, true)
+
+    private suspend fun allowFeature(call: ApplicationCall, key: String, message: String): Boolean {
+        if (featureEnabled(key)) return true
+        call.respondText(JSONObject().put("error", message).put("feature", key).toString(), ContentType.Application.Json, HttpStatusCode.Forbidden)
+        return false
+    }
+
     private fun isMuted(username: String): Boolean =
         database.readableDatabase.rawQuery("SELECT muted FROM users WHERE username=?", arrayOf(username)).use { it.moveToFirst() && it.getInt(0) == 1 }
 
