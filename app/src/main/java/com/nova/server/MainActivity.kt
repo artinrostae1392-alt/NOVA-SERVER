@@ -110,6 +110,7 @@ private fun ServerRoot() {
     var resetPasswordUser by remember { mutableStateOf("") }
     var reports by remember { mutableStateOf(listOf<String>()) }
     var stats by remember { mutableStateOf(JSONObject()) }
+    var featureFlags by remember { mutableStateOf(JSONObject().put("text_messages",true).put("photo_sharing",true).put("file_sharing",true).put("voice_messages",true).put("audio_calls",true).put("video_calls",true).put("groups",true).put("channels",true)) }
     var versionCode by remember { mutableStateOf("15") }
     var versionName by remember { mutableStateOf("1.0.9" ) }
     var releaseNotes by remember { mutableStateOf("بهبودها و رفع اشکال‌ها") }
@@ -178,6 +179,22 @@ private fun ServerRoot() {
             catch (e: Exception) { notice = e.message ?: "دریافت آمار ناموفق بود" }
         }
     }
+    fun refreshFeatures() {
+        val auth = token ?: return
+        scope.launch {
+            try { featureFlags = JSONObject(serverRequest("/admin/features", token = auth)) }
+            catch (e: Exception) { notice = e.message ?: "دریافت تنظیمات قابلیت‌ها ناموفق بود" }
+        }
+    }
+    fun setFeature(key: String, enabled: Boolean) {
+        val auth = token ?: return
+        scope.launch {
+            try {
+                featureFlags = JSONObject(serverRequest("/admin/features", "POST", JSONObject().put(key, enabled), auth))
+                notice = if (enabled) "قابلیت فعال شد" else "قابلیت برای همه کاربران غیرفعال شد"
+            } catch (e: Exception) { notice = e.message ?: "ذخیره تنظیم قابلیت ناموفق بود" }
+        }
+    }
     fun refreshUsers() {
         val auth = token ?: return
         scope.launch {
@@ -224,6 +241,7 @@ private fun ServerRoot() {
                     NavigationBarItem(tab == 2, { tab = 2; refreshUsers() }, icon = { Icon(Icons.Filled.People, null) }, label = { Text("کاربران") })
                     NavigationBarItem(tab == 3, { tab = 3; refreshReports() }, icon = { Icon(Icons.Filled.Flag, null) }, label = { Text("گزارش‌ها") })
                     NavigationBarItem(tab == 4, { tab = 4 }, icon = { Icon(Icons.Filled.MarkEmailUnread, null) }, label = { Text("پشتیبانی") })
+                    NavigationBarItem(tab == 5, { tab = 5; refreshFeatures() }, icon = { Icon(Icons.Filled.Tune, null) }, label = { Text("امکانات") })
                 }
             }
         ) { padding ->
@@ -362,6 +380,7 @@ private fun ServerRoot() {
                                                         owner = result.optString("owner", username)
                                                         notice = "دسترسی مدیر فعال شد"
                                                         refreshStats()
+                                                        refreshFeatures()
                                                     } catch (e: Exception) { notice = e.message ?: "ثبت مدیر ناموفق بود" }
                                                     busy = false
                                                 }
@@ -376,6 +395,7 @@ private fun ServerRoot() {
                                                         ownerPassword = ""
                                                         notice = "ورود مدیر موفق بود"
                                                         refreshStats()
+                                                        refreshFeatures()
                                                     } catch (e: Exception) { notice = e.message ?: "ورود مدیر ناموفق بود" }
                                                     busy = false
                                                 }
@@ -597,6 +617,50 @@ private fun ServerRoot() {
                                                 Text(if (supportRecipient.trim() == "*" || supportRecipient.trim().equals("all",true)) "ارسال برای همه کاربران" else "ارسال به این کاربر")
                                             }
                                         }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    5 -> {
+                        LazyColumn(contentPadding = PaddingValues(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            item { Text("مدیریت قابلیت‌های پیام‌رسان", color = ServerInk, fontWeight = FontWeight.Bold, fontSize = 22.sp) }
+                            item { Text("هر تغییری در این بخش روی همه کاربران اعمال می‌شود. محدودیت‌ها در خود سرور بررسی می‌شوند؛ بنابراین کاربران نمی‌توانند با نسخه قدیمی برنامه آن‌ها را دور بزنند.", color = ServerMuted, fontSize = 12.sp) }
+                            if (token == null) {
+                                item { Text("برای تغییر قابلیت‌ها ابتدا از بخش مدیریت وارد حساب صاحب برنامه شو.", color = ServerMuted, fontSize = 12.sp) }
+                            } else {
+                                item {
+                                    Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
+                                        Column(Modifier.fillMaxWidth().padding(15.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            val options = listOf(
+                                                Triple("text_messages", "پیام متنی", "ارسال پیام خصوصی، گروهی و بحث کانال"),
+                                                Triple("photo_sharing", "ارسال عکس و استیکر", "ارسال تصویر و استیکر در گفتگوها"),
+                                                Triple("file_sharing", "ارسال فایل و ویدئو", "ارسال ویدئو و فایل‌های رسانه‌ای"),
+                                                Triple("voice_messages", "پیام صوتی و ویس", "ارسال فایل‌های صوتی و ویس"),
+                                                Triple("audio_calls", "تماس صوتی", "شروع تماس‌های صوتی"),
+                                                Triple("video_calls", "تماس تصویری", "شروع تماس‌های تصویری"),
+                                                Triple("groups", "ساخت گروه", "ایجاد گروه‌های جدید"),
+                                                Triple("channels", "ساخت کانال", "ایجاد کانال‌های جدید")
+                                            )
+                                            options.forEachIndexed { index, item ->
+                                                if (index > 0) HorizontalDivider(color = Color(0xFFE9EEEE))
+                                                Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                    Column(Modifier.weight(1f)) {
+                                                        Text(item.second, color = ServerInk, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                                        Text(item.third, color = ServerMuted, fontSize = 10.sp)
+                                                    }
+                                                    Switch(
+                                                        checked = featureFlags.optBoolean(item.first, true),
+                                                        onCheckedChange = { setFeature(item.first, it) }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                item {
+                                    OutlinedButton(onClick = { refreshFeatures() }, modifier = Modifier.fillMaxWidth()) {
+                                        Icon(Icons.Filled.Refresh, null); Spacer(Modifier.width(7.dp)); Text("دریافت دوباره وضعیت قابلیت‌ها")
                                     }
                                 }
                             }
