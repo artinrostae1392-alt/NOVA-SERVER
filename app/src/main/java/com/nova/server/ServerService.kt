@@ -147,6 +147,11 @@ class ServerService : Service() {
         super.onCreate()
         createChannel()
         database = NovaDatabase(this)
+        val adminPrefs = getSharedPreferences("nova_server_admin", MODE_PRIVATE)
+        if (adminPrefs.getString("local_admin_key", null).isNullOrBlank()) {
+            val localKey = UUID.randomUUID().toString() + UUID.randomUUID().toString()
+            adminPrefs.edit().putString("local_admin_key", localKey).apply()
+        }
         val now = System.currentTimeMillis()
         val cursor = database.readableDatabase.rawQuery("SELECT token,username FROM auth_sessions WHERE expires_at>?", arrayOf(now.toString()))
         cursor.use { while (it.moveToNext()) sessions[it.getString(0)] = it.getString(1) }
@@ -705,14 +710,51 @@ class ServerService : Service() {
 
                     get("/admin/users") {
                         if (!requireOwner(call)) return@get
-                        val cursor = database.readableDatabase.rawQuery("SELECT username,is_owner,banned,tags,verified,display_name,muted FROM users ORDER BY username", null)
+                        val cursor = database.readableDatabase.rawQuery("SELECT username,is_owner,banned,tags,verified,display_name,muted,phone_number FROM users ORDER BY username", null)
                         val result = JSONArray()
                         cursor.use {
                             while (it.moveToNext()) result.put(JSONObject().put("username", it.getString(0))
                                 .put("owner", it.getInt(1) == 1).put("banned", it.getInt(2) == 1)
-                                .put("tags", JSONArray(it.getString(3).split('|').filter { tag -> tag.isNotBlank() })).put("verified", it.getInt(4) == 1).put("displayName", it.getString(5)).put("muted", it.getInt(6) == 1))
+                                .put("tags", JSONArray(it.getString(3).split('|').filter { tag -> tag.isNotBlank() })).put("verified", it.getInt(4) == 1).put("displayName", it.getString(5)).put("muted", it.getInt(6) == 1).put("phoneNumber",it.getString(7)))
                         }
                         call.respondText(result.toString(), ContentType.Application.Json)
+                    }
+
+
+                    delete("/admin/users/{username}") {
+                        if (!requireOwner(call)) return@delete
+                        val username = call.parameters["username"]?.trim()?.lowercase().orEmpty()
+                        if (username.isBlank()) { call.respondText("""{"error":"Invalid username"}""",ContentType.Application.Json,HttpStatusCode.BadRequest); return@delete }
+                        val isOwner = database.readableDatabase.rawQuery("SELECT is_owner FROM users WHERE username=?",arrayOf(username)).use { it.moveToFirst() && it.getInt(0)==1 }
+                        if (isOwner) { call.respondText("""{"error":"Owner account cannot be deleted"}""",ContentType.Application.Json,HttpStatusCode.Forbidden); return@delete }
+                        val db = database.writableDatabase
+                        val mediaPaths = mutableListOf<String>()
+                        db.rawQuery("SELECT path FROM media_files WHERE sender=?",arrayOf(username)).use { c -> while(c.moveToNext()) mediaPaths.add(c.getString(0)) }
+                        db.beginTransaction()
+                        try {
+                            val groupIds = mutableListOf<String>()
+                            db.rawQuery("SELECT id FROM chat_groups WHERE owner=?",arrayOf(username)).use { c -> while(c.moveToNext()) groupIds.add(c.getLong(0).toString()) }
+                            groupIds.forEach { id -> db.delete("group_messages","group_id=?",arrayOf(id)); db.delete("group_members","group_id=?",arrayOf(id)); db.delete("voice_rooms","room_id=?",arrayOf(id)); db.delete("chat_groups","id=?",arrayOf(id)) }
+                            val channelIds = mutableListOf<String>()
+                            db.rawQuery("SELECT id FROM channels WHERE owner=?",arrayOf(username)).use { c -> while(c.moveToNext()) channelIds.add(c.getLong(0).toString()) }
+                            channelIds.forEach { id -> db.delete("channel_posts","channel_id=?",arrayOf(id)); db.delete("channel_members","channel_id=?",arrayOf(id)); db.delete("channel_discussion_messages","channel_id=?",arrayOf(id)); db.delete("channels","id=?",arrayOf(id)) }
+                            db.delete("messages","sender=? OR recipient=?",arrayOf(username,username))
+                            db.delete("group_members","username=?",arrayOf(username))
+                            db.delete("channel_members","username=?",arrayOf(username))
+                            db.delete("auth_sessions","username=?",arrayOf(username))
+                            db.delete("notifications","recipient=?",arrayOf(username))
+                            db.delete("saved_messages","username=?",arrayOf(username))
+                            db.delete("support_messages","recipient=?",arrayOf(username))
+                            db.delete("reports","reporter=? OR reported=?",arrayOf(username,username))
+                            db.delete("media_files","sender=?",arrayOf(username))
+                            val removed = db.delete("users","username=?",arrayOf(username))
+                            if (removed == 0) { db.endTransaction(); call.respondText("""{"error":"User not found"}""",ContentType.Application.Json,HttpStatusCode.NotFound); return@delete }
+                            db.setTransactionSuccessful()
+                        } finally { if (db.inTransaction()) db.endTransaction() }
+                        sessions.entries.removeIf { it.value == username }
+                        liveSockets.remove(username)?.forEach { try { it.close(CloseReason(CloseReason.Codes.NORMAL,"Account removed")) } catch (_:Exception) {} }
+                        mediaPaths.forEach { try { File(it).delete() } catch (_:Exception) {} }
+                        call.respondText(JSONObject().put("deleted",true).put("username",username).toString(),ContentType.Application.Json)
                     }
 
                     post("/admin/tags") {
@@ -985,6 +1027,27 @@ class ServerService : Service() {
                             while(c.moveToNext()) result.put(JSONObject().put("id",c.getLong(0)).put("name",c.getString(1)).put("owner",c.getString(2)).put("locked",c.getString(3).isNotEmpty()).put("members",c.getInt(4)).put("createdAt",c.getLong(5)))
                         }
                         call.respondText(result.toString(),ContentType.Application.Json)
+                    }
+
+
+                    post("/admin/voice-rooms") {
+                        if (!requireOwner(call)) return@post
+                        val input = JSONObject(call.receiveText())
+                        val name = input.optString("name").trim().take(32)
+                        val password = input.optString("password")
+                        if (name.length < 2 || password.length > 64 || (password.isNotEmpty() && password.length < 4)) {
+                            call.respondText("""{"error":"نام اتاق حداقل ۲ حرف و رمز حداقل ۴ حرف باشد"}""",ContentType.Application.Json,HttpStatusCode.BadRequest); return@post
+                        }
+                        val salt = if (password.isNotEmpty()) ByteArray(16).also { SecureRandom().nextBytes(it) } else byteArrayOf()
+                        val hash = if (password.isNotEmpty()) passwordHash(password,salt) else ""
+                        val db = database.writableDatabase
+                        val values = android.content.ContentValues().apply { put("name",name); put("owner","server-admin"); put("created_at",System.currentTimeMillis()) }
+                        val id = db.insert("chat_groups",null,values)
+                        val member = android.content.ContentValues().apply { put("group_id",id); put("username","server-admin"); put("role","owner"); put("joined_at",System.currentTimeMillis()) }
+                        db.insert("group_members",null,member)
+                        val room = android.content.ContentValues().apply { put("room_id",id); put("owner","server-admin"); put("password_salt",salt.toHex()); put("password_hash",hash); put("created_at",System.currentTimeMillis()) }
+                        db.insert("voice_rooms",null,room)
+                        call.respondText(JSONObject().put("id",id).put("name",name).put("owner","server-admin").put("locked",password.isNotEmpty()).toString(),ContentType.Application.Json)
                     }
 
                     delete("/admin/voice-rooms/{id}") {
@@ -1589,6 +1652,11 @@ class ServerService : Service() {
     }
 
     private suspend fun requireOwner(call: ApplicationCall): Boolean {
+        val expected = getSharedPreferences("nova_server_admin", MODE_PRIVATE).getString("local_admin_key", null)
+        val supplied = call.request.headers["X-NOVA-Local-Admin"]
+        val localConsole = !expected.isNullOrBlank() && !supplied.isNullOrBlank() &&
+            MessageDigest.isEqual(expected.toByteArray(Charsets.UTF_8), supplied.toByteArray(Charsets.UTF_8))
+        if (localConsole) return true
         val username = authenticated(call)
         val owner = username != null && database.readableDatabase.rawQuery("SELECT is_owner FROM users WHERE username=?", arrayOf(username)).use { it.moveToFirst() && it.getInt(0) == 1 }
         if (!owner) call.respondText("""{"error":"Owner permission required"}""", ContentType.Application.Json, HttpStatusCode.Forbidden)
