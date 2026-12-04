@@ -383,6 +383,140 @@ class ServerService : Service() {
                         }
                     }
 
+
+                    post("/api/media/stream") {
+                        val user = authenticated(call)
+                        if (user == null) {
+                            call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized)
+                            return@post
+                        }
+                        if (!allowMessaging(call, user)) return@post
+
+                        val params = call.request.queryParameters
+                        val targetType = params["targetType"].orEmpty().lowercase()
+                        val recipient = params["recipient"].orEmpty().trim().lowercase()
+                        val targetId = params["targetId"].orEmpty().trim()
+                        val name = params["name"].orEmpty().replace(Regex("[^A-Za-z0-9._ -]"), "_").take(80).ifBlank { "attachment" }
+                        val mime = params["mime"].orEmpty().lowercase().take(100)
+                        val asSticker = params["asSticker"] == "true"
+                        if (mime.isBlank()) {
+                            call.respondText("""{"error":"MIME type is required"}""", ContentType.Application.Json, HttpStatusCode.BadRequest)
+                            return@post
+                        }
+                        if (asSticker && !mime.startsWith("image/")) {
+                            call.respondText("""{"error":"Stickers must be images"}""", ContentType.Application.Json, HttpStatusCode.BadRequest)
+                            return@post
+                        }
+                        val mediaKind = when {
+                            mime.startsWith("image/") -> "photo"
+                            mime.startsWith("video/") -> "video"
+                            mime.startsWith("audio/") && name.startsWith("nova_voice_") -> "voice"
+                            mime.startsWith("audio/") -> "audio"
+                            else -> "file"
+                        }
+                        val mediaFeature = when (mediaKind) {
+                            "photo" -> "photo_sharing"
+                            "voice" -> "voice_messages"
+                            else -> "file_sharing"
+                        }
+                        val mediaMessage = when (mediaFeature) {
+                            "photo_sharing" -> "ارسال عکس توسط مدیر غیرفعال شده است"
+                            "voice_messages" -> "ارسال پیام صوتی توسط مدیر غیرفعال شده است"
+                            else -> "ارسال فایل توسط مدیر غیرفعال شده است"
+                        }
+                        if (!allowFeature(call, mediaFeature, mediaMessage)) return@post
+                        val limits = uploadLimits()
+                        val maxBytes = limits.optLong(mediaKind, 10L) * 1024L * 1024L
+
+                        val allowed = when (targetType) {
+                            "direct" -> recipient.isNotBlank() && database.readableDatabase.rawQuery("SELECT 1 FROM users WHERE username=? AND banned=0", arrayOf(recipient)).use { it.moveToFirst() }
+                            "group" -> targetId.toLongOrNull()?.let { isGroupMember(it,user) } == true
+                            "channel" -> targetId.toLongOrNull()?.let { id -> database.readableDatabase.rawQuery("SELECT owner FROM channels WHERE id=?",arrayOf(id.toString())).use { it.moveToFirst() && it.getString(0)==user } } == true
+                            "group_avatar" -> targetId.toLongOrNull()?.let { id -> database.readableDatabase.rawQuery("SELECT owner FROM chat_groups WHERE id=?",arrayOf(id.toString())).use { it.moveToFirst() && it.getString(0)==user } } == true
+                            "channel_avatar" -> targetId.toLongOrNull()?.let { id -> database.readableDatabase.rawQuery("SELECT owner FROM channels WHERE id=?",arrayOf(id.toString())).use { it.moveToFirst() && it.getString(0)==user } } == true
+                            "discussion" -> targetId.toLongOrNull()?.let { id -> isChannelMember(id,user) } == true
+                            else -> false
+                        }
+                        if (!allowed) {
+                            call.respondText("""{"error":"You do not have permission to send media here"}""", ContentType.Application.Json, HttpStatusCode.Forbidden)
+                            return@post
+                        }
+
+                        val folder = File(filesDir,"media").apply { mkdirs() }
+                        val id = System.currentTimeMillis().toString() + "-" + UUID.randomUUID().toString().take(8)
+                        val file = File(folder,id)
+                        var total = 0L
+                        try {
+                            call.receiveStream().use { input ->
+                                file.outputStream().buffered(64 * 1024).use { output ->
+                                    val buffer = ByteArray(64 * 1024)
+                                    while (true) {
+                                        val count = input.read(buffer)
+                                        if (count < 0) break
+                                        total += count.toLong()
+                                        if (total > maxBytes) {
+                                            throw IllegalArgumentException("UPLOAD_LIMIT")
+                                        }
+                                        output.write(buffer,0,count)
+                                    }
+                                }
+                            }
+                            if (total <= 0L) throw IllegalArgumentException("EMPTY_UPLOAD")
+                            val values = android.content.ContentValues().apply {
+                                put("sender",user); put("target_type",targetType)
+                                put("target_id",if(targetType=="direct") recipient else targetId)
+                                put("recipient",recipient); put("name",name); put("mime",mime)
+                                put("path",file.absolutePath); put("size",total); put("created_at",System.currentTimeMillis())
+                            }
+                            val mediaId = database.writableDatabase.insert("media_files",null,values)
+                            if (mediaId <= 0L) throw IllegalStateException("Could not save media metadata")
+                            if (targetType == "group_avatar") {
+                                database.writableDatabase.execSQL("UPDATE chat_groups SET avatar_media_id=? WHERE id=?", arrayOf(mediaId,targetId.toLong()))
+                            } else if (targetType == "channel_avatar") {
+                                database.writableDatabase.execSQL("UPDATE channels SET avatar_media_id=? WHERE id=?", arrayOf(mediaId,targetId.toLong()))
+                            } else {
+                                val marker = if (asSticker) "[[sticker:$mediaId]]" else "[[media:$mediaId]]"
+                                val stamp = System.currentTimeMillis()
+                                when (targetType) {
+                                    "direct" -> {
+                                        val m=android.content.ContentValues().apply { put("sender",user); put("recipient",recipient); put("body",marker); put("created_at",stamp) }
+                                        database.writableDatabase.insert("messages",null,m)
+                                        notifyLive(recipient,"message")
+                                    }
+                                    "group" -> {
+                                        val groupId=targetId.toLong()
+                                        val m=android.content.ContentValues().apply { put("group_id",groupId); put("sender",user); put("body",marker); put("created_at",stamp) }
+                                        database.writableDatabase.insert("group_messages",null,m)
+                                        notifyGroupMembers(groupId,"group_message",user)
+                                    }
+                                    "channel" -> {
+                                        val channelId=targetId.toLong()
+                                        val m=android.content.ContentValues().apply { put("channel_id",channelId); put("sender",user); put("body",marker); put("created_at",stamp) }
+                                        database.writableDatabase.insert("channel_posts",null,m)
+                                        notifyChannelMembers(channelId,"channel_post",user)
+                                    }
+                                    "discussion" -> {
+                                        val channelId=targetId.toLong()
+                                        val m=android.content.ContentValues().apply { put("channel_id",channelId); put("sender",user); put("body",marker); put("created_at",stamp) }
+                                        database.writableDatabase.insert("channel_discussion_messages",null,m)
+                                        notifyChannelMembers(channelId,"discussion_message",user)
+                                    }
+                                }
+                            }
+                            call.respondText(JSONObject().put("uploaded",true).put("mediaId",mediaId).put("name",name).put("size",total).toString(),ContentType.Application.Json)
+                        } catch (e: IllegalArgumentException) {
+                            file.delete()
+                            if (e.message == "UPLOAD_LIMIT") {
+                                call.respondText(JSONObject().put("error","حجم فایل از محدودیت تعیین‌شده بیشتر است").put("maxMB",limits.optLong(mediaKind,10L)).toString(),ContentType.Application.Json,HttpStatusCode.PayloadTooLarge)
+                            } else {
+                                call.respondText("""{"error":"Empty upload"}""",ContentType.Application.Json,HttpStatusCode.BadRequest)
+                            }
+                        } catch (e: Exception) {
+                            file.delete()
+                            throw e
+                        }
+                    }
+
                     post("/api/media") {
                         val user = authenticated(call)
                         if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@post }
