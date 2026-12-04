@@ -469,8 +469,20 @@ private fun ServerRoot() {
                     }
                     1 -> {
                         LazyColumn(contentPadding = PaddingValues(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            item { Text("دسترسی مدیر", color = ServerInk, fontWeight = FontWeight.Bold, fontSize = 23.sp) }
-                            item { Text("برای مدیریت این سرور، نیازی به ساخت حساب یا ورود مدیر نیست؛ دسترسی محلی همین دستگاه فعال است.", color = ServerMuted, fontSize = 12.sp) }
+                            item {
+                                Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFFE7F1FF))) {
+                                    Row(Modifier.fillMaxWidth().padding(17.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Box(Modifier.size(48.dp).background(Color.White, RoundedCornerShape(15.dp)), contentAlignment = Alignment.Center) {
+                                            Icon(Icons.Filled.AdminPanelSettings, null, tint = ServerTeal, modifier = Modifier.size(27.dp))
+                                        }
+                                        Spacer(Modifier.width(13.dp))
+                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            Text("مرکز مدیریت NOVA", color = ServerInk, fontWeight = FontWeight.ExtraBold, fontSize = 19.sp)
+                                            Text("کنترل کاربران، نشان‌ها و انتشار نسخه؛ بدون ورود حساب مدیر", color = ServerMuted, fontSize = 11.sp)
+                                        }
+                                    }
+                                }
+                            }
                             if (token == null) {
                                 item { Text("در حال آماده‌سازی دسترسی محلی…", color = ServerMuted) }
                             } else {
@@ -760,8 +772,29 @@ private fun ServerRoot() {
                     }
                     5 -> {
                         LazyColumn(contentPadding = PaddingValues(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            item { Text("مدیریت قابلیت‌های پیام‌رسان", color = ServerInk, fontWeight = FontWeight.Bold, fontSize = 22.sp) }
-                            item { Text("هر تغییری در این بخش روی همه کاربران اعمال می‌شود. محدودیت‌ها در خود سرور بررسی می‌شوند؛ بنابراین کاربران نمی‌توانند با نسخه قدیمی برنامه آن‌ها را دور بزنند.", color = ServerMuted, fontSize = 12.sp) }
+                            item {
+                                Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFFE7F1FF))) {
+                                    Row(Modifier.fillMaxWidth().padding(17.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Box(Modifier.size(48.dp).background(Color.White, RoundedCornerShape(15.dp)), contentAlignment = Alignment.Center) {
+                                            Icon(Icons.Filled.Tune, null, tint = ServerTeal, modifier = Modifier.size(26.dp))
+                                        }
+                                        Spacer(Modifier.width(13.dp))
+                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            Text("کنترل قابلیت‌ها", color = ServerInk, fontWeight = FontWeight.ExtraBold, fontSize = 19.sp)
+                                            Text("تنظیم سراسری امکانات و سقف ارسال فایل‌ها", color = ServerMuted, fontSize = 11.sp)
+                                        }
+                                    }
+                                }
+                            }
+                            item {
+                                Surface(color = Color(0xFFFFF6E5), shape = RoundedCornerShape(14.dp)) {
+                                    Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.Top) {
+                                        Icon(Icons.Filled.Info, null, tint = Color(0xFFB7791F), modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("تغییرات این صفحه روی همه کاربران اعمال می‌شود و محدودیت‌ها باید توسط سرور بررسی شوند.", color = ServerInk, fontSize = 11.sp)
+                                    }
+                                }
+                            }
                             if (token == null) {
                                 item { Text("دسترسی محلی در حال آماده‌سازی است.", color = ServerMuted, fontSize = 12.sp) }
                             } else {
