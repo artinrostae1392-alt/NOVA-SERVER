@@ -123,8 +123,8 @@ private fun ServerRoot() {
     var audioLimit by remember { mutableStateOf("20") }
     var voiceLimit by remember { mutableStateOf("20") }
     var fileLimit by remember { mutableStateOf("10") }
-    var versionCode by remember { mutableStateOf("16") }
-    var versionName by remember { mutableStateOf("1.1.0" ) }
+    var versionCode by remember { mutableStateOf("20") }
+    var versionName by remember { mutableStateOf("1.2.2" ) }
     var releaseNotes by remember { mutableStateOf("بهبودها و رفع اشکال‌ها") }
     var apkData by remember { mutableStateOf<String?>(null) }
     var apkLabel by remember { mutableStateOf("انتخاب فایل APK") }
@@ -569,7 +569,7 @@ private fun ServerRoot() {
                                         }
                                     }, enabled = !busy && apkData != null && versionCode.toIntOrNull() != null, modifier = Modifier.fillMaxWidth()) { Text("انتشار برای کاربران") }
                                 }
-                                item { TextButton(onClick = { token = null; owner = ""; notice = "از حساب مدیر خارج شدی" }) { Text("خروج از مدیریت") } }
+                                item { Text("مدیریت محلی این دستگاه فعال است؛ ورود حساب کاربری لازم نیست.", color = ServerMuted, fontSize = 11.sp) }
                             }
                         }
                     }
