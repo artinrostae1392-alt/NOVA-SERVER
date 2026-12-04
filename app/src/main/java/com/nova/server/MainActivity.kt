@@ -202,8 +202,8 @@ private fun ServerRoot() {
     fun saveUploadLimits() {
         val auth = token ?: return
         val values = listOf(photoLimit, videoLimit, audioLimit, voiceLimit, fileLimit).map { it.toIntOrNull() }
-        if (values.any { it == null || it !in 1..50 }) {
-            notice = "محدودیت‌ها باید عددی بین ۱ تا ۵۰ مگابایت باشند"
+        if (values.any { it == null || it !in 1..500 }) {
+            notice = "محدودیت‌ها باید عددی بین ۱ تا ۵۰۰ مگابایت باشند"
             return
         }
         scope.launch {
@@ -692,12 +692,12 @@ private fun ServerRoot() {
                                     Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
                                         Column(Modifier.fillMaxWidth().padding(15.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                                             Text("محدودیت حجم ارسال", color = ServerInk, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                                            Text("حداکثر حجم هر فایل بر حسب مگابایت. مقدار مجاز: ۱ تا ۵۰ مگابایت؛ محدودیت در خود سرور بررسی می‌شود.", color = ServerMuted, fontSize = 11.sp)
-                                            OutlinedTextField(value = photoLimit, onValueChange = { photoLimit = it.filter(Char::isDigit).take(2) }, label = { Text("عکس و استیکر (MB)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                                            OutlinedTextField(value = videoLimit, onValueChange = { videoLimit = it.filter(Char::isDigit).take(2) }, label = { Text("ویدئو (MB)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                                            OutlinedTextField(value = audioLimit, onValueChange = { audioLimit = it.filter(Char::isDigit).take(2) }, label = { Text("فایل صوتی (MB)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                                            OutlinedTextField(value = voiceLimit, onValueChange = { voiceLimit = it.filter(Char::isDigit).take(2) }, label = { Text("پیام صوتی (MB)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                                            OutlinedTextField(value = fileLimit, onValueChange = { fileLimit = it.filter(Char::isDigit).take(2) }, label = { Text("سایر فایل‌ها (MB)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                                            Text("حداکثر حجم هر فایل بر حسب مگابایت. مقدار مجاز: ۱ تا ۵۰۰ مگابایت؛ محدودیت در خود سرور بررسی می‌شود.", color = ServerMuted, fontSize = 11.sp)
+                                            OutlinedTextField(value = photoLimit, onValueChange = { photoLimit = it.filter(Char::isDigit).take(3) }, label = { Text("عکس و استیکر (MB)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                                            OutlinedTextField(value = videoLimit, onValueChange = { videoLimit = it.filter(Char::isDigit).take(3) }, label = { Text("ویدئو (MB)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                                            OutlinedTextField(value = audioLimit, onValueChange = { audioLimit = it.filter(Char::isDigit).take(3) }, label = { Text("فایل صوتی (MB)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                                            OutlinedTextField(value = voiceLimit, onValueChange = { voiceLimit = it.filter(Char::isDigit).take(3) }, label = { Text("پیام صوتی (MB)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                                            OutlinedTextField(value = fileLimit, onValueChange = { fileLimit = it.filter(Char::isDigit).take(3) }, label = { Text("سایر فایل‌ها (MB)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                                             Button(onClick = { saveUploadLimits() }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("ذخیره محدودیت‌ها") }
                                         }
                                     }
