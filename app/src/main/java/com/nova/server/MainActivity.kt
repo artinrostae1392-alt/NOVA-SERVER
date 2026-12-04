@@ -479,7 +479,7 @@ private fun ServerRoot() {
                                         Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                                             Icon(Icons.Filled.VerifiedUser, null, tint = Color(0xFF16835D))
                                             Spacer(Modifier.width(9.dp))
-                                            Column { Text("مدیر وارد شده", color = Color(0xFF176B4F), fontWeight = FontWeight.Bold); Text("@" + owner, color = Color(0xFF43846D), fontSize = 11.sp) }
+                                            Column { Text("کنسول محلی فعال", color = Color(0xFF176B4F), fontWeight = FontWeight.Bold); Text("مدیریت امن روی همین دستگاه", color = Color(0xFF43846D), fontSize = 11.sp) }
                                         }
                                     }
                                 }
