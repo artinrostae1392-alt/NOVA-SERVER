@@ -470,7 +470,7 @@ private fun ServerRoot() {
                     1 -> {
                         LazyColumn(contentPadding = PaddingValues(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             item { Text("دسترسی مدیر", color = ServerInk, fontWeight = FontWeight.Bold, fontSize = 23.sp) }
-                            item { Text("حساب مدیر را ثبت یا وارد کن تا بتوانی کاربران و گزارش‌ها را مدیریت کنی.", color = ServerMuted, fontSize = 12.sp) }
+                            item { Text("برای مدیریت این سرور، نیازی به ساخت حساب یا ورود مدیر نیست؛ دسترسی محلی همین دستگاه فعال است.", color = ServerMuted, fontSize = 12.sp) }
                             if (token == null) {
                                 item { Text("در حال آماده‌سازی دسترسی محلی…", color = ServerMuted) }
                             } else {
