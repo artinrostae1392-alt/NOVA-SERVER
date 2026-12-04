@@ -384,10 +384,37 @@ private fun ServerRoot() {
                                             onClick = {
                                                 val intent = Intent(context, ServerService::class.java)
                                                 if (!running) {
-                                                    ContextCompat.startForegroundService(context, intent)
-                                                    running = true
-                                                    notice = "درخواست راه‌اندازی سرور ارسال شد"
-                                                    scope.launch { delay(700); refreshStats(); refreshUsers(); refreshFeatures(); refreshVoiceRooms() }
+                                                    try {
+                                                        ContextCompat.startForegroundService(context, intent)
+                                                        running = false
+                                                        notice = "در حال بررسی روشن‌شدن سرور…"
+                                                        scope.launch {
+                                                            var ready = false
+                                                            var startError = ""
+                                                            for (attempt in 0 until 12) {
+                                                                delay(500)
+                                                                try {
+                                                                    serverRequest("/health")
+                                                                    ready = true
+                                                                    break
+                                                                } catch (e: Exception) {
+                                                                    startError = e.message ?: "اتصال برقرار نشد"
+                                                                }
+                                                            }
+                                                            running = ready
+                                                            if (ready) {
+                                                                notice = "سرور با موفقیت روشن شد"
+                                                                refreshStats(); refreshUsers(); refreshFeatures(); refreshVoiceRooms()
+                                                            } else {
+                                                                val prefs = context.getSharedPreferences("nova_server_admin", android.content.Context.MODE_PRIVATE)
+                                                                val savedError = prefs.getString("server_start_error", "").orEmpty()
+                                                                notice = "سرور روشن نشد: " + savedError.ifBlank { startError.ifBlank { "سرویس پاسخ نمی‌دهد. برنامه را کامل ببند و دوباره باز کن." } }
+                                                            }
+                                                        }
+                                                    } catch (e: Exception) {
+                                                        running = false
+                                                        notice = "راه‌اندازی سرور ناموفق بود: " + (e.message ?: "خطای سیستم")
+                                                    }
                                                 } else {
                                                     context.stopService(intent)
                                                     running = false
@@ -645,6 +672,27 @@ private fun ServerRoot() {
                                                 enabled = !busy && token != null,
                                                 modifier = Modifier.fillMaxWidth()
                                             ) { Icon(Icons.Filled.Key, null); Spacer(Modifier.width(6.dp)); Text("بازنشانی رمز حساب") }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    if (!user.optBoolean("owner")) {
+                                                        busy = true
+                                                        scope.launch {
+                                                            try {
+                                                                serverRequest("/admin/owner/assign", "POST", JSONObject().put("username", user.optString("username")), token)
+                                                                notice = "مالک برنامه روی @" + user.optString("username") + " تنظیم شد"
+                                                                refreshUsers()
+                                                            } catch (e: Exception) { notice = e.message ?: "تنظیم مالک ناموفق بود" }
+                                                            busy = false
+                                                        }
+                                                    }
+                                                },
+                                                enabled = !busy && token != null && !user.optBoolean("owner"),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Icon(Icons.Filled.AdminPanelSettings, null, tint = ServerTeal)
+                                                Spacer(Modifier.width(6.dp))
+                                                Text(if (user.optBoolean("owner")) "مالک فعلی برنامه" else "تنظیم به‌عنوان مالک برنامه")
+                                            }
                                             if (!user.optBoolean("owner")) {
                                                 OutlinedButton(onClick = { deleteUserTarget = user.optString("username") }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                                                     Icon(Icons.Filled.DeleteForever, null, tint = Color(0xFFCC4D59)); Spacer(Modifier.width(6.dp)); Text("حذف کامل حساب")
