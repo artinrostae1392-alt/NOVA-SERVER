@@ -590,6 +590,7 @@ private fun ServerRoot() {
                                                 Column(Modifier.weight(1f)) {
                                                     Text(user.optString("displayName").ifBlank { user.optString("username") }, color = ServerInk, fontWeight = FontWeight.SemiBold)
                                                     Text("@" + user.optString("username") + "  ·  " + if (user.optBoolean("owner")) "صاحب برنامه" else if (user.optBoolean("banned")) "مسدود" else if (user.optBoolean("muted")) "بی‌صدا" else "کاربر", color = ServerMuted, fontSize = 11.sp)
+                                                    Text(if (user.optBoolean("online")) "● آنلاین" else "○ آفلاین", color = if (user.optBoolean("online")) Color(0xFF219B68) else ServerMuted, fontSize = 10.sp)
                                                     if (user.optString("phoneNumber").isNotBlank()) Text(user.optString("phoneNumber"), color = ServerMuted, fontSize = 10.sp)
                                                 }
                                                 IconButton(onClick = {
