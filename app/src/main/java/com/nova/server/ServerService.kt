@@ -1608,8 +1608,9 @@ class ServerService : Service() {
                             call.respondText("""{"error":"Username required"}""", ContentType.Application.Json, HttpStatusCode.BadRequest)
                             return@get
                         }
+                        val viewer = authenticated(call)
                         val cursor = database.readableDatabase.rawQuery(
-                            "SELECT is_owner,banned,tags,tag_colors,owner_color,display_name,verified,bio FROM users WHERE username=?",
+                            "SELECT is_owner,banned,tags,tag_colors,owner_color,display_name,verified,bio,phone_number FROM users WHERE username=?",
                             arrayOf(username)
                         )
                         cursor.use {
@@ -1618,20 +1619,31 @@ class ServerService : Service() {
                             } else {
                                 val tags = JSONArray(it.getString(2).split('|').filter { tag -> tag.isNotBlank() })
                                 val colors = JSONObject(it.getString(3))
-                                call.respondText(
-                                    JSONObject()
-                                        .put("username", username)
-                                        .put("displayName", it.getString(5).ifBlank { username })
-                                        .put("owner", it.getInt(0) == 1)
-                                        .put("banned", it.getInt(1) == 1)
-                                        .put("tags", tags)
-                                        .put("tagColors", colors)
-                                        .put("ownerColor", it.getString(4))
-                                        .put("verified", it.getInt(6) == 1)
-                                        .put("bio", it.getString(7))
-                                        .toString(),
-                                    ContentType.Application.Json
+                                val privacyCursor = database.readableDatabase.rawQuery(
+                                    "SELECT phone_visibility FROM user_privacy WHERE username=?",
+                                    arrayOf(username)
                                 )
+                                val phoneVisibility = privacyCursor.use { p -> if (p.moveToFirst()) p.getString(0) else "nobody" }
+                                val canSeePhone = viewer == username || when (phoneVisibility) {
+                                    "everyone" -> viewer != null
+                                    "contacts" -> viewer != null && database.readableDatabase.rawQuery(
+                                        "SELECT 1 FROM messages WHERE (sender=? AND recipient=?) OR (sender=? AND recipient=?) LIMIT 1",
+                                        arrayOf(username, viewer, viewer, username)
+                                    ).use { it.moveToFirst() }
+                                    else -> false
+                                }
+                                val profile = JSONObject()
+                                    .put("username", username)
+                                    .put("displayName", it.getString(5).ifBlank { username })
+                                    .put("owner", it.getInt(0) == 1)
+                                    .put("banned", it.getInt(1) == 1)
+                                    .put("tags", tags)
+                                    .put("tagColors", colors)
+                                    .put("ownerColor", it.getString(4))
+                                    .put("verified", it.getInt(6) == 1)
+                                    .put("bio", it.getString(7))
+                                if (canSeePhone) profile.put("phoneNumber", it.getString(8))
+                                call.respondText(profile.toString(), ContentType.Application.Json)
                             }
                         }
                     }
