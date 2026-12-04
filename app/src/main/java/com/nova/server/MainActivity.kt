@@ -124,7 +124,7 @@ private fun ServerRoot() {
     var voiceLimit by remember { mutableStateOf("20") }
     var fileLimit by remember { mutableStateOf("10") }
     var versionCode by remember { mutableStateOf("20") }
-    var versionName by remember { mutableStateOf("1.2.2" ) }
+    var versionName by remember { mutableStateOf("1.2.1" ) }
     var releaseNotes by remember { mutableStateOf("بهبودها و رفع اشکال‌ها") }
     var apkData by remember { mutableStateOf<String?>(null) }
     var apkLabel by remember { mutableStateOf("انتخاب فایل APK") }
