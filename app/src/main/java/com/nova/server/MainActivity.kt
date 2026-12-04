@@ -391,7 +391,7 @@ private fun ServerRoot() {
                                                 } else {
                                                     context.stopService(intent)
                                                     running = false
-                                                    token = null
+                                                    token = "LOCAL_ADMIN"
                                                     notice = "سرور متوقف شد"
                                                 }
                                             },
