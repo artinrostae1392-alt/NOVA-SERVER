@@ -202,10 +202,13 @@ class ServerService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForeground(NOTIFICATION_ID, notification())
+        getSharedPreferences("nova_server_admin", MODE_PRIVATE).edit().putString("server_start_state", "starting").putString("server_start_error", "").apply()
         if (engine == null) {
+            try {
             engine = embeddedServer(CIO, host = "0.0.0.0", port = PORT) {
                 install(WebSockets)
                 routing {
+                    get("/health") { call.respondText("""{"ok":true,"service":"NOVA"}""", ContentType.Application.Json) }
                     webSocket("/api/events") {
                         val user = authenticated(call)
                         if (user == null) {
@@ -728,6 +731,32 @@ class ServerService : Service() {
                             val token = issueSession(username)
                             call.respondText(JSONObject().put("owner", username).put("token", token).toString(), ContentType.Application.Json)
                         }
+                    }
+
+                    post("/admin/owner/assign") {
+                        if (!requireOwner(call)) return@post
+                        val input = JSONObject(call.receiveText())
+                        val username = input.optString("username").trim().lowercase()
+                        if (username.isBlank()) {
+                            call.respondText("""{"error":"نام کاربری معتبر نیست"}""", ContentType.Application.Json, HttpStatusCode.BadRequest)
+                            return@post
+                        }
+                        val account = database.readableDatabase.rawQuery("SELECT banned FROM users WHERE username=?", arrayOf(username))
+                        var exists = false
+                        var banned = false
+                        account.use { if (it.moveToFirst()) { exists = true; banned = it.getInt(0) == 1 } }
+                        if (!exists || banned) {
+                            call.respondText(JSONObject().put("error", if (!exists) "حساب کاربری پیدا نشد" else "حساب مسدودشده نمی‌تواند مالک شود").toString(), ContentType.Application.Json, HttpStatusCode.Conflict)
+                            return@post
+                        }
+                        val db = database.writableDatabase
+                        db.beginTransaction()
+                        try {
+                            db.execSQL("UPDATE users SET is_owner=0 WHERE is_owner=1")
+                            db.execSQL("UPDATE users SET is_owner=1 WHERE username=?", arrayOf(username))
+                            db.setTransactionSuccessful()
+                        } finally { db.endTransaction() }
+                        call.respondText(JSONObject().put("owner", username).put("success", true).toString(), ContentType.Application.Json)
                     }
 
                     get("/admin/stats") {
@@ -1512,13 +1541,14 @@ class ServerService : Service() {
                             (SELECT display_name FROM users u WHERE u.username=peer),
                             (SELECT body FROM messages m WHERE (m.sender=? AND m.recipient=peer) OR (m.sender=peer AND m.recipient=?) ORDER BY m.id DESC LIMIT 1),
                             (SELECT created_at FROM messages m WHERE (m.sender=? AND m.recipient=peer) OR (m.sender=peer AND m.recipient=?) ORDER BY m.id DESC LIMIT 1),
-                            (SELECT verified FROM users u WHERE u.username=peer)
+                            (SELECT verified FROM users u WHERE u.username=peer),
+                            (SELECT is_owner FROM users u WHERE u.username=peer)
                             FROM (SELECT recipient AS peer FROM messages WHERE sender=? UNION SELECT sender AS peer FROM messages WHERE recipient=?) p
                             WHERE NOT EXISTS (SELECT 1 FROM conversation_hides h WHERE h.username=? AND h.peer=p.peer AND h.hidden_at >= COALESCE((SELECT MAX(m.created_at) FROM messages m WHERE (m.sender=? AND m.recipient=p.peer) OR (m.sender=p.peer AND m.recipient=?)),0))
                             ORDER BY 4 DESC LIMIT 100"""
                         val cursor = database.readableDatabase.rawQuery(sql, arrayOf(user,user,user,user,user,user,user,user,user))
                         val result = JSONArray()
-                        cursor.use { while (it.moveToNext()) result.put(JSONObject().put("username",it.getString(0)).put("displayName",it.getString(1)?.ifBlank { it.getString(0) } ?: it.getString(0)).put("lastMessage",it.getString(2) ?: "").put("lastTime",it.getLong(3)).put("verified",it.getInt(4)==1)) }
+                        cursor.use { while (it.moveToNext()) result.put(JSONObject().put("username",it.getString(0)).put("displayName",it.getString(1)?.ifBlank { it.getString(0) } ?: it.getString(0)).put("lastMessage",it.getString(2) ?: "").put("lastTime",it.getLong(3)).put("verified",it.getInt(4)==1).put("owner",it.getInt(5)==1)) }
                         call.respondText(result.toString(), ContentType.Application.Json)
                     }
 
@@ -1735,6 +1765,12 @@ class ServerService : Service() {
                     }
                 }
             }.start(wait = false)
+            getSharedPreferences("nova_server_admin", MODE_PRIVATE).edit().putString("server_start_state", "started").apply()
+            } catch (e: Exception) {
+                engine = null
+                getSharedPreferences("nova_server_admin", MODE_PRIVATE).edit().putString("server_start_state", "failed").putString("server_start_error", e.message ?: e.javaClass.simpleName).apply()
+                stopSelf(startId)
+            }
         }
         return START_STICKY
     }
@@ -1871,7 +1907,7 @@ class ServerService : Service() {
     private fun ByteArray.toHex() = joinToString("") { "%02x".format(it) }
     private fun String.hexToBytes() = chunked(2).map { it.toInt(16).toByte() }.toByteArray()
 
-    override fun onDestroy() { engine?.stop(500,1000); engine=null; sessions.clear(); if (::database.isInitialized) database.close(); super.onDestroy() }
+    override fun onDestroy() { engine?.stop(500,1000); engine=null; getSharedPreferences("nova_server_admin", MODE_PRIVATE).edit().putString("server_start_state", "stopped").apply(); sessions.clear(); if (::database.isInitialized) database.close(); super.onDestroy() }
     override fun onBind(intent: Intent?): IBinder? = null
     private fun createChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel(CHANNEL_ID,"NOVA Server",NotificationManager.IMPORTANCE_LOW))
