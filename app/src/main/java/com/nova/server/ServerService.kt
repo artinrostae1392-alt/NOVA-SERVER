@@ -1195,10 +1195,7 @@ class ServerService : Service() {
                         if (!allowMessaging(call, user)) return@post
                         val id=call.parameters["id"]?.toLongOrNull()
                         if(id==null||!isChannelMember(id,user)){call.respondText("""{"error":"Join the channel to use its discussion"}""",ContentType.Application.Json,HttpStatusCode.Forbidden);return@post}
-                        val input=JSONObject(call.receiveText())
-                        val body=input.optString("text").trim()
-                        val replyToId=input.optLong("replyToId",0L).takeIf{it>0L}
-                        if(replyToId!=null && !database.readableDatabase.rawQuery("SELECT 1 FROM channel_posts WHERE id=? AND channel_id=?",arrayOf(replyToId.toString(),id.toString())).use{it.moveToFirst()}){call.respondText("""{"error":"Reply target not found in this channel"}""",ContentType.Application.Json,HttpStatusCode.BadRequest);return@post}
+                        val body=JSONObject(call.receiveText()).optString("text").trim()
                         if(body.isBlank()||body.length>4000){call.respondText("""{"error":"Message must be 1-4000 characters"}""",ContentType.Application.Json,HttpStatusCode.BadRequest);return@post}
                         val values=android.content.ContentValues().apply{put("channel_id",id);put("sender",user);put("body",body);put("created_at",System.currentTimeMillis())}
                         database.writableDatabase.insert("channel_discussion_messages",null,values)
@@ -1227,7 +1224,10 @@ class ServerService : Service() {
                         if(id==null){call.respondText("""{"error":"Invalid channel"}""",ContentType.Application.Json,HttpStatusCode.BadRequest);return@post}
                         val owner=database.readableDatabase.rawQuery("SELECT owner FROM channels WHERE id=?",arrayOf(id.toString())).use{it.moveToFirst()&&it.getString(0)==user}
                         if(!owner){call.respondText("""{"error":"Only channel owner can publish"}""",ContentType.Application.Json,HttpStatusCode.Forbidden);return@post}
-                        val body=JSONObject(call.receiveText()).optString("text").trim()
+                        val input=JSONObject(call.receiveText())
+                        val body=input.optString("text").trim()
+                        val replyToId=input.optLong("replyToId",0L).takeIf{it>0L}
+                        if(replyToId!=null && !database.readableDatabase.rawQuery("SELECT 1 FROM channel_posts WHERE id=? AND channel_id=?",arrayOf(replyToId.toString(),id.toString())).use{it.moveToFirst()}){call.respondText("""{"error":"Reply target not found in this channel"}""",ContentType.Application.Json,HttpStatusCode.BadRequest);return@post}
                         if(body.isBlank()||body.length>4000){call.respondText("""{"error":"Post must be 1-4000 characters"}""",ContentType.Application.Json,HttpStatusCode.BadRequest);return@post}
                         val values=android.content.ContentValues().apply{put("channel_id",id);put("sender",user);put("body",body);put("created_at",System.currentTimeMillis());if(replyToId!=null)put("reply_to_id",replyToId)}
                         database.writableDatabase.insert("channel_posts",null,values)
