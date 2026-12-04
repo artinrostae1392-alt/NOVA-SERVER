@@ -575,22 +575,40 @@ private fun ServerRoot() {
                     }
                     2 -> {
                         Column(Modifier.fillMaxSize().padding(16.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("کاربران", color = ServerInk, fontWeight = FontWeight.Bold, fontSize = 23.sp, modifier = Modifier.weight(1f))
-                                IconButton(onClick = { refreshUsers() }) { Icon(Icons.Filled.Refresh, null, tint = ServerTeal) }
+                            Card(shape = RoundedCornerShape(21.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFFE7F2FF))) {
+                                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Box(Modifier.size(43.dp).background(Color(0xFF3390EC), RoundedCornerShape(14.dp)), contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Filled.People, null, tint = Color.White, modifier = Modifier.size(23.dp))
+                                    }
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text("مدیریت کاربران", color = ServerInk, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                                        Text("${users.size} حساب ثبت‌شده در سرور", color = ServerMuted, fontSize = 11.sp)
+                                    }
+                                    IconButton(onClick = { refreshUsers() }) { Icon(Icons.Filled.Refresh, null, tint = ServerTeal) }
+                                }
                             }
                             if (token == null) Text("دسترسی محلی در حال آماده‌سازی است.", color = ServerMuted, fontSize = 12.sp)
-                            LazyColumn(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(top = 12.dp, bottom = 12.dp)) {
                                 items(users) { user ->
                                     Surface(color = Color.White, shape = RoundedCornerShape(15.dp)) {
                                         Column(Modifier.fillMaxWidth().padding(13.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Icon(Icons.Filled.AccountCircle, null, tint = ServerTeal)
-                                                Spacer(Modifier.width(9.dp))
-                                                Column(Modifier.weight(1f)) {
-                                                    Text(user.optString("displayName").ifBlank { user.optString("username") }, color = ServerInk, fontWeight = FontWeight.SemiBold)
-                                                    Text("@" + user.optString("username") + "  ·  " + if (user.optBoolean("owner")) "صاحب برنامه" else if (user.optBoolean("banned")) "مسدود" else if (user.optBoolean("muted")) "بی‌صدا" else "کاربر", color = ServerMuted, fontSize = 11.sp)
-                                                    Text(if (user.optBoolean("online")) "● آنلاین" else "○ آفلاین", color = if (user.optBoolean("online")) Color(0xFF219B68) else ServerMuted, fontSize = 10.sp)
+                                                Box(Modifier.size(44.dp).background(if (user.optBoolean("owner")) Color(0xFFDCEBFF) else Color(0xFFE8F4F1), CircleShape), contentAlignment = Alignment.Center) {
+                                                    Text(user.optString("displayName").ifBlank { user.optString("username") }.take(1).uppercase(), color = if (user.optBoolean("owner")) Color(0xFF2677C9) else Color(0xFF21866D), fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                                                }
+                                                Spacer(Modifier.width(11.dp))
+                                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                    Text(user.optString("displayName").ifBlank { user.optString("username") }, color = ServerInk, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                                    Text("@" + user.optString("username"), color = ServerMuted, fontSize = 11.sp)
+                                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                                        Surface(color = if (user.optBoolean("online")) Color(0xFFE0F4EA) else Color(0xFFF0F2F5), shape = RoundedCornerShape(20.dp)) {
+                                                            Text(if (user.optBoolean("online")) "آنلاین" else "آفلاین", modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp), color = if (user.optBoolean("online")) Color(0xFF16835D) else ServerMuted, fontSize = 9.sp)
+                                                        }
+                                                        if (user.optBoolean("owner")) Text("مالک", color = Color(0xFF2677C9), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                                        else if (user.optBoolean("banned")) Text("مسدود", color = Color(0xFFCC4D59), fontSize = 10.sp)
+                                                        else if (user.optBoolean("muted")) Text("بی‌صدا", color = ServerMuted, fontSize = 10.sp)
+                                                    }
                                                     if (user.optString("phoneNumber").isNotBlank()) Text(user.optString("phoneNumber"), color = ServerMuted, fontSize = 10.sp)
                                                 }
                                                 IconButton(onClick = {
