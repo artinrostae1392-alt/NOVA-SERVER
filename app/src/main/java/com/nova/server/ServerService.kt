@@ -684,8 +684,8 @@ class ServerService : Service() {
                         keys.forEach { key ->
                             if (input.has(key)) {
                                 val mb = input.optInt(key, -1)
-                                if (mb !in 1..50) {
-                                    call.respondText(JSONObject().put("error", "محدودیت هر نوع فایل باید بین ۱ تا ۵۰ مگابایت باشد").toString(), ContentType.Application.Json, HttpStatusCode.BadRequest)
+                                if (mb !in 1..500) {
+                                    call.respondText(JSONObject().put("error", "محدودیت هر نوع فایل باید بین ۱ تا ۵۰۰ مگابایت باشد").toString(), ContentType.Application.Json, HttpStatusCode.BadRequest)
                                     return@post
                                 }
                                 val row = android.content.ContentValues().apply {
@@ -1307,7 +1307,7 @@ class ServerService : Service() {
             while (it.moveToNext()) {
                 val key = it.getString(0).removePrefix("upload_limit_")
                 val value = it.getString(1).toIntOrNull()
-                if (defaults.containsKey(key) && value != null && value in 1..50) defaults[key] = value
+                if (defaults.containsKey(key) && value != null && value in 1..500) defaults[key] = value
             }
         }
         val result = JSONObject()
