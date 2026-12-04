@@ -739,6 +739,9 @@ class ServerService : Service() {
                             db.rawQuery("SELECT id FROM channels WHERE owner=?",arrayOf(username)).use { c -> while(c.moveToNext()) channelIds.add(c.getLong(0).toString()) }
                             channelIds.forEach { id -> db.delete("channel_posts","channel_id=?",arrayOf(id)); db.delete("channel_members","channel_id=?",arrayOf(id)); db.delete("channel_discussion_messages","channel_id=?",arrayOf(id)); db.delete("channels","id=?",arrayOf(id)) }
                             db.delete("messages","sender=? OR recipient=?",arrayOf(username,username))
+                            db.delete("group_messages","sender=?",arrayOf(username))
+                            db.delete("channel_posts","sender=?",arrayOf(username))
+                            db.delete("channel_discussion_messages","sender=?",arrayOf(username))
                             db.delete("group_members","username=?",arrayOf(username))
                             db.delete("channel_members","username=?",arrayOf(username))
                             db.delete("auth_sessions","username=?",arrayOf(username))
