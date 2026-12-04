@@ -3,11 +3,37 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path android:fillColor="#FF102C40" android:pathData="M18,20h72a10,10 0,0 1,10 10v48a10,10 0,0 1,-10 10h-72a10,10 0,0 1,-10 -10v-48a10,10 0,0 1,10 -10z"/>
-    <path android:fillColor="#FF28D7C2" android:pathData="M25,31h58a5,5 0,0 1,5 5v8a5,5 0,0 1,-5 5h-58a5,5 0,0 1,-5 -5v-8a5,5 0,0 1,5 -5z M25,59h58a5,5 0,0 1,5 5v8a5,5 0,0 1,-5 5h-58a5,5 0,0 1,-5 -5v-8a5,5 0,0 1,5 -5z"/>
-    <path android:fillColor="#FF102C40" android:pathData="M31,36h6v4h-6z M41,36h6v4h-6z M31,64h6v4h-6z M41,64h6v4h-6z"/>
-    <path android:fillColor="#FFFFFFFF" android:pathData="M57,35h8v13h-8z M57,48h8v12h-8z M57,60h8v13h-8z"/>
-    <path android:fillColor="#FF8A78FF" android:pathData="M53,35h8v38h-8z"/>
-    <path android:fillColor="#FFFFFFFF" android:pathData="M29,27 L36,27 L67,57 L67,27 L76,27 L76,52 L68,52 L37,23 L29,23 Z"/>
-    <path android:fillColor="#FF8A78FF" android:pathData="M72,16h4v8h-4z M70,18h8v4h-8z"/>
+
+    <!-- Clean NOVA server rack mark, designed for the adaptive-icon safe zone. -->
+    <path
+        android:fillColor="#FF142D43"
+        android:pathData="M27,20h54c6.1,0 11,4.9 11,11v46c0,6.1 -4.9,11 -11,11h-54c-6.1,0 -11,-4.9 -11,-11v-46c0,-6.1 4.9,-11 11,-11z" />
+
+    <path
+        android:fillColor="#FF203F59"
+        android:pathData="M29,27h50c3.9,0 7,3.1 7,7v8c0,3.9 -3.1,7 -7,7h-50c-3.9,0 -7,-3.1 -7,-7v-8c0,-3.9 3.1,-7 7,-7z" />
+    <path
+        android:fillColor="#FF203F59"
+        android:pathData="M29,51h50c3.9,0 7,3.1 7,7v8c0,3.9 -3.1,7 -7,7h-50c-3.9,0 -7,-3.1 -7,-7v-8c0,-3.9 3.1,-7 7,-7z" />
+    <path
+        android:fillColor="#FF203F59"
+        android:pathData="M29,75h50c3.9,0 7,3.1 7,7v0c0,3.9 -3.1,7 -7,7h-50c-3.9,0 -7,-3.1 -7,-7v0c0,-3.9 3.1,-7 7,-7z" />
+
+    <path
+        android:fillColor="#FF35E0C1"
+        android:pathData="M32,34a3,3 0,1 0,6 0a3,3 0,1 0,-6 0z" />
+    <path
+        android:fillColor="#FF35E0C1"
+        android:pathData="M32,58a3,3 0,1 0,6 0a3,3 0,1 0,-6 0z" />
+    <path
+        android:fillColor="#FF35E0C1"
+        android:pathData="M32,82a3,3 0,1 0,6 0a3,3 0,1 0,-6 0z" />
+
+    <path
+        android:fillColor="#FFEAFBFF"
+        android:pathData="M47,32h28v4h-28z M47,56h28v4h-28z M47,80h28v4h-28z" />
+
+    <path
+        android:fillColor="#FF8A78FF"
+        android:pathData="M76,14h4v8h-4z M74,16h8v4h-8z" />
 </vector>
