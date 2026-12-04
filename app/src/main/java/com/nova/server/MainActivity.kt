@@ -257,7 +257,7 @@ private fun ServerRoot() {
         scope.launch {
             busy = true
             try {
-                serverRequest("/api/voice-rooms", "POST", JSONObject().put("name",voiceRoomName.trim()).put("password",voiceRoomPassword), auth)
+                serverRequest("/admin/voice-rooms", "POST", JSONObject().put("name",voiceRoomName.trim()).put("password",voiceRoomPassword), auth)
                 voiceRoomName = ""; voiceRoomPassword = ""
                 refreshVoiceRooms()
                 notice = "اتاق گفت‌وگوی صوتی ساخته شد"
@@ -313,6 +313,30 @@ private fun ServerRoot() {
                 confirmButton = { TextButton(onClick = { resetPasswordResult = "" }) { Text("متوجه شدم") } }
             )
         }
+        if (deleteUserTarget.isNotBlank()) {
+            AlertDialog(
+                onDismissRequest = { deleteUserTarget = "" },
+                title = { Text("حذف کامل حساب") },
+                text = { Text("حساب @$deleteUserTarget، نشست‌های ورود و داده‌های وابسته آن از سرور حذف می‌شوند. این کار قابل بازگشت نیست.") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val targetUser = deleteUserTarget
+                        deleteUserTarget = ""
+                        scope.launch {
+                            busy = true
+                            try {
+                                serverRequest("/admin/users/" + targetUser, "DELETE", token = token)
+                                notice = "حساب @$targetUser حذف شد"
+                                refreshUsers()
+                                refreshStats()
+                            } catch (e: Exception) { notice = e.message ?: "حذف حساب ناموفق بود" }
+                            busy = false
+                        }
+                    }) { Text("حذف حساب", color = Color(0xFFCC4D59)) }
+                },
+                dismissButton = { TextButton(onClick = { deleteUserTarget = "" }) { Text("انصراف") } }
+            )
+        }
         Scaffold(
             containerColor = ServerBg,
             bottomBar = {
@@ -363,6 +387,7 @@ private fun ServerRoot() {
                                                     ContextCompat.startForegroundService(context, intent)
                                                     running = true
                                                     notice = "درخواست راه‌اندازی سرور ارسال شد"
+                                                    scope.launch { delay(700); refreshStats(); refreshUsers(); refreshFeatures(); refreshVoiceRooms() }
                                                 } else {
                                                     context.stopService(intent)
                                                     running = false
@@ -565,7 +590,13 @@ private fun ServerRoot() {
                                                 Column(Modifier.weight(1f)) {
                                                     Text(user.optString("displayName").ifBlank { user.optString("username") }, color = ServerInk, fontWeight = FontWeight.SemiBold)
                                                     Text("@" + user.optString("username") + "  ·  " + if (user.optBoolean("owner")) "صاحب برنامه" else if (user.optBoolean("banned")) "مسدود" else if (user.optBoolean("muted")) "بی‌صدا" else "کاربر", color = ServerMuted, fontSize = 11.sp)
+                                                    if (user.optString("phoneNumber").isNotBlank()) Text(user.optString("phoneNumber"), color = ServerMuted, fontSize = 10.sp)
                                                 }
+                                                IconButton(onClick = {
+                                                    val clip = android.content.ClipData.newPlainText("NOVA user details", user.optString("displayName") + "\n@" + user.optString("username") + if (user.optString("phoneNumber").isNotBlank()) "\n" + user.optString("phoneNumber") else "")
+                                                    context.getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(clip)
+                                                    notice = "نام، نام کاربری و شماره در کلیپ‌بورد کپی شد"
+                                                }) { Icon(Icons.Filled.ContentCopy, "کپی اطلاعات", tint = ServerTeal) }
                                                 if (user.optBoolean("verified")) Icon(Icons.Filled.Verified, "تأییدشده", tint = Color(0xFF2795E9))
                                             }
                                             OutlinedButton(
@@ -584,6 +615,9 @@ private fun ServerRoot() {
                                                 modifier = Modifier.fillMaxWidth()
                                             ) { Icon(Icons.Filled.Key, null); Spacer(Modifier.width(6.dp)); Text("بازنشانی رمز حساب") }
                                             if (!user.optBoolean("owner")) {
+                                                OutlinedButton(onClick = { deleteUserTarget = user.optString("username") }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                                                    Icon(Icons.Filled.DeleteForever, null, tint = Color(0xFFCC4D59)); Spacer(Modifier.width(6.dp)); Text("حذف کامل حساب")
+                                                }
                                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                                     OutlinedButton(
                                                         onClick = {
