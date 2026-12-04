@@ -369,16 +369,16 @@ private fun ServerRoot() {
                     0 -> {
                         LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                             item {
-                                Card(shape = RoundedCornerShape(25.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFF173B42))) {
+                                Card(shape = RoundedCornerShape(26.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFF174B78)), elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)) {
                                     Column(Modifier.fillMaxWidth().padding(20.dp)) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Box(Modifier.size(10.dp).background(if (running) Color(0xFF58D6A5) else Color(0xFFFFB45C), CircleShape))
                                             Spacer(Modifier.width(8.dp))
-                                            Text(if (running) "سرویس در حال اجراست" else "سرویس آماده راه‌اندازی است", color = Color(0xFFD7E9E8), fontSize = 12.sp)
+                                            Text(if (running) "سرویس در حال اجراست" else "سرویس آماده راه‌اندازی است", color = Color(0xFFDDEEFF), fontSize = 12.sp, fontWeight = FontWeight.Medium)
                                         }
                                         Spacer(Modifier.height(12.dp))
                                         Text(if (running) "سرور NOVA روشن است" else "سرور NOVA خاموش است", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 22.sp)
-                                        Text("نشانی اتصال: http://" + localServerAddress + ":8787", color = Color(0xFFB6CECE), fontSize = 12.sp)
+                                        Text("نشانی اتصال: http://" + localServerAddress + ":8787", color = Color(0xFFC6DDF2), fontSize = 12.sp)
                                         Spacer(Modifier.height(18.dp))
                                         Button(
                                             onClick = {
@@ -396,7 +396,7 @@ private fun ServerRoot() {
                                                 }
                                             },
                                             modifier = Modifier.fillMaxWidth().height(49.dp),
-                                            colors = ButtonDefaults.buttonColors(containerColor = if (running) Color(0xFFB84B54) else Color(0xFF35B88C)),
+                                            colors = ButtonDefaults.buttonColors(containerColor = if (running) Color(0xFFCF5964) else Color(0xFF21A879)),
                                             shape = RoundedCornerShape(15.dp)
                                         ) { Icon(if (running) Icons.Filled.Stop else Icons.Filled.PlayArrow, null); Spacer(Modifier.width(8.dp)); Text(if (running) "توقف سرور" else "روشن‌کردن سرور", fontWeight = FontWeight.Bold) }
                                         Spacer(Modifier.height(9.dp))
@@ -823,15 +823,17 @@ private fun ServerRoot() {
 
 @Composable
 private fun StatCard(label: String, value: String, icon: androidx.compose.ui.graphics.vector.ImageVector, modifier: Modifier = Modifier) {
-    Surface(modifier = modifier, color = Color.White, shape = RoundedCornerShape(18.dp), shadowElevation = 1.dp) {
-        Column(Modifier.padding(15.dp)) {
+    Surface(modifier = modifier, color = Color.White, shape = RoundedCornerShape(21.dp), shadowElevation = 2.dp) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 17.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(icon, null, tint = ServerTeal, modifier = Modifier.size(19.dp))
-                Spacer(Modifier.width(7.dp))
-                Text(label, color = ServerMuted, fontSize = 11.sp)
+                Box(Modifier.size(34.dp).background(Color(0xFFEAF4FF), RoundedCornerShape(11.dp)), contentAlignment = Alignment.Center) {
+                    Icon(icon, null, tint = ServerTeal, modifier = Modifier.size(19.dp))
+                }
+                Spacer(Modifier.width(9.dp))
+                Text(label, color = ServerMuted, fontSize = 11.sp, fontWeight = FontWeight.Medium)
             }
-            Spacer(Modifier.height(7.dp))
-            Text(value, color = ServerInk, fontWeight = FontWeight.ExtraBold, fontSize = 25.sp)
+            Spacer(Modifier.height(11.dp))
+            Text(value, color = ServerInk, fontWeight = FontWeight.ExtraBold, fontSize = 27.sp)
         }
     }
 }
