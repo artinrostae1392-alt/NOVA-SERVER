@@ -713,9 +713,16 @@ class ServerService : Service() {
                         val cursor = database.readableDatabase.rawQuery("SELECT username,is_owner,banned,tags,verified,display_name,muted,phone_number FROM users ORDER BY username", null)
                         val result = JSONArray()
                         cursor.use {
-                            while (it.moveToNext()) result.put(JSONObject().put("username", it.getString(0))
-                                .put("owner", it.getInt(1) == 1).put("banned", it.getInt(2) == 1)
-                                .put("tags", JSONArray(it.getString(3).split('|').filter { tag -> tag.isNotBlank() })).put("verified", it.getInt(4) == 1).put("displayName", it.getString(5)).put("muted", it.getInt(6) == 1).put("phoneNumber",it.getString(7)))
+                            while (it.moveToNext()) {
+                                val username = it.getString(0)
+                                val online = liveSockets[username]?.isNotEmpty() == true
+                                result.put(JSONObject().put("username", username)
+                                    .put("owner", it.getInt(1) == 1).put("banned", it.getInt(2) == 1)
+                                    .put("tags", JSONArray(it.getString(3).split('|').filter { tag -> tag.isNotBlank() }))
+                                    .put("verified", it.getInt(4) == 1).put("displayName", it.getString(5))
+                                    .put("muted", it.getInt(6) == 1).put("phoneNumber",it.getString(7))
+                                    .put("online", online))
+                            }
                         }
                         call.respondText(result.toString(), ContentType.Application.Json)
                     }
