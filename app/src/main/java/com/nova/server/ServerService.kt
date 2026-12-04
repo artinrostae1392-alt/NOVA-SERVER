@@ -30,7 +30,7 @@ import android.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.SecretKeyFactory
 
-private class NovaDatabase(private val service: Service) : SQLiteOpenHelper(service, "nova.db", null, 21) {
+private class NovaDatabase(private val service: Service) : SQLiteOpenHelper(service, "nova.db", null, 22) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE users (username TEXT PRIMARY KEY, salt TEXT NOT NULL, password_hash TEXT NOT NULL, is_owner INTEGER NOT NULL DEFAULT 0, banned INTEGER NOT NULL DEFAULT 0, tags TEXT NOT NULL DEFAULT '', tag_colors TEXT NOT NULL DEFAULT '{}', owner_color TEXT NOT NULL DEFAULT '#5546A8', display_name TEXT NOT NULL DEFAULT '', phone_number TEXT NOT NULL DEFAULT '', verified INTEGER NOT NULL DEFAULT 0, bio TEXT NOT NULL DEFAULT '', muted INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, recipient TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL, reply_to_id INTEGER)")
@@ -59,8 +59,12 @@ private class NovaDatabase(private val service: Service) : SQLiteOpenHelper(serv
         db.execSQL("CREATE INDEX support_messages_recipient ON support_messages(recipient,id)")
         db.execSQL("CREATE TABLE app_settings (setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL)")
         db.execSQL("CREATE TABLE voice_rooms (room_id INTEGER PRIMARY KEY, owner TEXT NOT NULL, password_salt TEXT NOT NULL DEFAULT '', password_hash TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE user_privacy (username TEXT PRIMARY KEY, last_seen TEXT NOT NULL DEFAULT 'everyone', phone_visibility TEXT NOT NULL DEFAULT 'nobody', photo_visibility TEXT NOT NULL DEFAULT 'everyone', read_receipts INTEGER NOT NULL DEFAULT 1, forward_protection INTEGER NOT NULL DEFAULT 0)")
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 22) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS user_privacy (username TEXT PRIMARY KEY, last_seen TEXT NOT NULL DEFAULT 'everyone', phone_visibility TEXT NOT NULL DEFAULT 'nobody', photo_visibility TEXT NOT NULL DEFAULT 'everyone', read_receipts INTEGER NOT NULL DEFAULT 1, forward_protection INTEGER NOT NULL DEFAULT 0)")
+        }
         if (oldVersion < 21) {
             db.execSQL("PRAGMA foreign_keys=OFF")
             val tables = listOf("users","messages","reports","chat_groups","group_members","group_messages","channels","channel_members","channel_posts","channel_discussion_messages","media_files","app_releases","notifications","auth_sessions","message_hides","conversation_hides","saved_messages","support_messages","app_settings","voice_rooms")
@@ -1515,6 +1519,60 @@ class ServerService : Service() {
                         val result = JSONArray()
                         cursor.use { while (it.moveToNext()) result.put(JSONObject().put("username",it.getString(0)).put("displayName",it.getString(1)?.ifBlank { it.getString(0) } ?: it.getString(0))) }
                         call.respondText(result.toString(), ContentType.Application.Json)
+                    }
+
+                    get("/api/privacy") {
+                        val username = authenticated(call)
+                        if (username == null) {
+                            call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized)
+                            return@get
+                        }
+                        val cursor = database.readableDatabase.rawQuery("SELECT last_seen,phone_visibility,photo_visibility,read_receipts,forward_protection FROM user_privacy WHERE username=?", arrayOf(username))
+                        val result = JSONObject()
+                        cursor.use {
+                            if (it.moveToFirst()) {
+                                result.put("lastSeen", it.getString(0))
+                                    .put("phoneVisibility", it.getString(1))
+                                    .put("photoVisibility", it.getString(2))
+                                    .put("readReceipts", it.getInt(3) == 1)
+                                    .put("forwardProtection", it.getInt(4) == 1)
+                            } else {
+                                result.put("lastSeen", "everyone")
+                                    .put("phoneVisibility", "nobody")
+                                    .put("photoVisibility", "everyone")
+                                    .put("readReceipts", true)
+                                    .put("forwardProtection", false)
+                            }
+                        }
+                        call.respondText(result.toString(), ContentType.Application.Json)
+                    }
+
+                    post("/api/privacy") {
+                        val username = authenticated(call)
+                        if (username == null) {
+                            call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized)
+                            return@post
+                        }
+                        val input = JSONObject(call.receiveText())
+                        val lastSeen = input.optString("lastSeen", "everyone")
+                        val phoneVisibility = input.optString("phoneVisibility", "nobody")
+                        val photoVisibility = input.optString("photoVisibility", "everyone")
+                        if (lastSeen !in listOf("everyone", "contacts", "nobody") ||
+                            phoneVisibility !in listOf("everyone", "contacts", "nobody") ||
+                            photoVisibility !in listOf("everyone", "contacts", "nobody")) {
+                            call.respondText("""{"error":"Invalid privacy option"}""", ContentType.Application.Json, HttpStatusCode.BadRequest)
+                            return@post
+                        }
+                        val values = android.content.ContentValues().apply {
+                            put("username", username)
+                            put("last_seen", lastSeen)
+                            put("phone_visibility", phoneVisibility)
+                            put("photo_visibility", photoVisibility)
+                            put("read_receipts", if (input.optBoolean("readReceipts", true)) 1 else 0)
+                            put("forward_protection", if (input.optBoolean("forwardProtection", false)) 1 else 0)
+                        }
+                        database.writableDatabase.insertWithOnConflict("user_privacy", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+                        call.respondText("""{"saved":true}""", ContentType.Application.Json)
                     }
 
                     post("/api/profile/update") {
