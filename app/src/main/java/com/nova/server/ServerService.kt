@@ -30,7 +30,7 @@ import android.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.SecretKeyFactory
 
-private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.db", null, 17) {
+private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.db", null, 18) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE users (username TEXT PRIMARY KEY, salt TEXT NOT NULL, password_hash TEXT NOT NULL, is_owner INTEGER NOT NULL DEFAULT 0, banned INTEGER NOT NULL DEFAULT 0, tags TEXT NOT NULL DEFAULT '', tag_colors TEXT NOT NULL DEFAULT '{}', owner_color TEXT NOT NULL DEFAULT '#5546A8', display_name TEXT NOT NULL DEFAULT '', phone_number TEXT NOT NULL DEFAULT '', verified INTEGER NOT NULL DEFAULT 0, bio TEXT NOT NULL DEFAULT '', muted INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, recipient TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL)")
@@ -58,6 +58,7 @@ private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.d
         db.execSQL("CREATE TABLE support_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, recipient TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL)")
         db.execSQL("CREATE INDEX support_messages_recipient ON support_messages(recipient,id)")
         db.execSQL("CREATE TABLE app_settings (setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL)")
+        db.execSQL("CREATE TABLE voice_rooms (room_id INTEGER PRIMARY KEY, owner TEXT NOT NULL, password_salt TEXT NOT NULL DEFAULT '', password_hash TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL)")
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
@@ -129,6 +130,9 @@ private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.d
         }
         if (oldVersion < 17) {
             db.execSQL("CREATE TABLE IF NOT EXISTS app_settings (setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL)")
+        }
+        if (oldVersion < 18) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS voice_rooms (room_id INTEGER PRIMARY KEY, owner TEXT NOT NULL, password_salt TEXT NOT NULL DEFAULT '', password_hash TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL)")
         }
     }
 }
@@ -894,6 +898,104 @@ class ServerService : Service() {
                         val result = JSONArray()
                         cursor.use { while (it.moveToNext()) result.put(JSONObject().put("id",it.getLong(0)).put("reporter",it.getString(1)).put("reported",it.getString(2)).put("reason",it.getString(3)).put("details",it.getString(4)).put("time",it.getLong(5)).put("status",it.getString(6))) }
                         call.respondText(result.toString(), ContentType.Application.Json)
+                    }
+
+
+                    // Voice rooms share the existing authenticated group-call signaling transport.
+                    post("/api/voice-rooms") {
+                        val user = authenticated(call)
+                        if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@post }
+                        val canCreate = database.readableDatabase.rawQuery("SELECT is_owner,tags FROM users WHERE username=?", arrayOf(user)).use { c ->
+                            c.moveToFirst() && (c.getInt(0) == 1 || c.getString(1).split('|').any { it.equals("ویسکال", true) || it.equals("voicecall", true) })
+                        }
+                        if (!canCreate) { call.respondText("""{"error":"برای ساخت اتاق باید تگ ویسکال داشته باشی"}""", ContentType.Application.Json, HttpStatusCode.Forbidden); return@post }
+                        val input = JSONObject(call.receiveText())
+                        val name = input.optString("name").trim().take(32)
+                        val password = input.optString("password")
+                        if (name.length < 2 || password.length > 64 || (password.isNotEmpty() && password.length < 4)) {
+                            call.respondText("""{"error":"نام اتاق حداقل ۲ حرف و رمز حداقل ۴ حرف باشد"}""", ContentType.Application.Json, HttpStatusCode.BadRequest); return@post
+                        }
+                        val db = database.writableDatabase
+                        db.beginTransaction()
+                        try {
+                            val groupValues = android.content.ContentValues().apply { put("name", name); put("owner", user); put("created_at", System.currentTimeMillis()) }
+                            val roomId = db.insert("chat_groups", null, groupValues)
+                            if (roomId <= 0L) throw IllegalStateException("ساخت اتاق ناموفق بود")
+                            db.insert("group_members", null, android.content.ContentValues().apply { put("group_id", roomId); put("username", user); put("role", "owner"); put("joined_at", System.currentTimeMillis()) })
+                            val salt = if (password.isNotEmpty()) ByteArray(16).also { java.security.SecureRandom().nextBytes(it) } else byteArrayOf()
+                            db.insert("voice_rooms", null, android.content.ContentValues().apply {
+                                put("room_id", roomId); put("owner", user); put("password_salt", salt.toHex()); put("password_hash", if (password.isNotEmpty()) passwordHash(password, salt) else ""); put("created_at", System.currentTimeMillis())
+                            })
+                            db.setTransactionSuccessful()
+                            call.respondText(JSONObject().put("id", roomId).put("name", name).put("owner", user).put("locked", password.isNotEmpty()).toString(), ContentType.Application.Json)
+                        } catch (e: Exception) {
+                            call.respondText(JSONObject().put("error", e.message ?: "ساخت اتاق ناموفق بود").toString(), ContentType.Application.Json, HttpStatusCode.InternalServerError)
+                        } finally { db.endTransaction() }
+                    }
+
+                    get("/api/voice-rooms") {
+                        val user = authenticated(call)
+                        if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@get }
+                        val result = JSONArray()
+                        database.readableDatabase.rawQuery("SELECT r.room_id,g.name,r.owner,r.password_hash,(SELECT COUNT(*) FROM group_members m WHERE m.group_id=r.room_id),EXISTS(SELECT 1 FROM group_members mine WHERE mine.group_id=r.room_id AND mine.username=?) FROM voice_rooms r JOIN chat_groups g ON g.id=r.room_id ORDER BY r.room_id DESC LIMIT 100", arrayOf(user)).use { c ->
+                            while (c.moveToNext()) result.put(JSONObject().put("id",c.getLong(0)).put("name",c.getString(1)).put("owner",c.getString(2)).put("locked",c.getString(3).isNotEmpty()).put("members",c.getInt(4)).put("joined",c.getInt(5)==1))
+                        }
+                        call.respondText(result.toString(), ContentType.Application.Json)
+                    }
+
+                    post("/api/voice-rooms/{id}/join") {
+                        val user = authenticated(call)
+                        if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@post }
+                        val id = call.parameters["id"]?.toLongOrNull()
+                        if (id == null) { call.respondText("""{"error":"اتاق نامعتبر است"}""", ContentType.Application.Json, HttpStatusCode.BadRequest); return@post }
+                        val input = JSONObject(call.receiveText())
+                        var salt = ""; var hash = ""; var exists = false
+                        database.readableDatabase.rawQuery("SELECT password_salt,password_hash FROM voice_rooms WHERE room_id=?", arrayOf(id.toString())).use { c ->
+                            if (c.moveToFirst()) { exists=true; salt=c.getString(0); hash=c.getString(1) }
+                        }
+                        if (!exists) { call.respondText("""{"error":"اتاق پیدا نشد"}""", ContentType.Application.Json, HttpStatusCode.NotFound); return@post }
+                        if (hash.isNotEmpty() && passwordHash(input.optString("password"), salt.hexToBytes()) != hash) {
+                            call.respondText("""{"error":"رمز اتاق اشتباه است"}""", ContentType.Application.Json, HttpStatusCode.Forbidden); return@post
+                        }
+                        val validUser = database.readableDatabase.rawQuery("SELECT 1 FROM users WHERE username=? AND banned=0", arrayOf(user)).use { it.moveToFirst() }
+                        if (!validUser) { call.respondText("""{"error":"حساب کاربری معتبر نیست"}""", ContentType.Application.Json, HttpStatusCode.Forbidden); return@post }
+                        database.writableDatabase.insertWithOnConflict("group_members", null, android.content.ContentValues().apply { put("group_id",id); put("username",user); put("role","member"); put("joined_at",System.currentTimeMillis()) }, SQLiteDatabase.CONFLICT_IGNORE)
+                        call.respondText(JSONObject().put("joined",true).put("groupId",id).toString(), ContentType.Application.Json)
+                    }
+
+                    delete("/api/voice-rooms/{id}") {
+                        val user = authenticated(call)
+                        if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@delete }
+                        val id = call.parameters["id"]?.toLongOrNull()
+                        if (id == null) { call.respondText("""{"error":"اتاق نامعتبر است"}""", ContentType.Application.Json, HttpStatusCode.BadRequest); return@delete }
+                        val owner = database.readableDatabase.rawQuery("SELECT owner FROM voice_rooms WHERE room_id=?", arrayOf(id.toString())).use { c -> c.moveToFirst() && c.getString(0)==user }
+                        val isAdmin = database.readableDatabase.rawQuery("SELECT is_owner FROM users WHERE username=?", arrayOf(user)).use { c -> c.moveToFirst() && c.getInt(0)==1 }
+                        if (!owner && !isAdmin) { call.respondText("""{"error":"فقط سازنده اتاق یا مدیر می‌تواند آن را حذف کند"}""", ContentType.Application.Json, HttpStatusCode.Forbidden); return@delete }
+                        val db=database.writableDatabase
+                        db.beginTransaction()
+                        try { db.delete("voice_rooms","room_id=?",arrayOf(id.toString())); db.delete("group_members","group_id=?",arrayOf(id.toString())); db.delete("group_messages","group_id=?",arrayOf(id.toString())); db.delete("chat_groups","id=?",arrayOf(id.toString())); db.setTransactionSuccessful() }
+                        finally { db.endTransaction() }
+                        call.respondText("""{"deleted":true}""",ContentType.Application.Json)
+                    }
+
+                    get("/admin/voice-rooms") {
+                        if (!requireOwner(call)) return@get
+                        val result=JSONArray()
+                        database.readableDatabase.rawQuery("SELECT r.room_id,g.name,r.owner,r.password_hash,(SELECT COUNT(*) FROM group_members m WHERE m.group_id=r.room_id),r.created_at FROM voice_rooms r JOIN chat_groups g ON g.id=r.room_id ORDER BY r.room_id DESC",null).use { c ->
+                            while(c.moveToNext()) result.put(JSONObject().put("id",c.getLong(0)).put("name",c.getString(1)).put("owner",c.getString(2)).put("locked",c.getString(3).isNotEmpty()).put("members",c.getInt(4)).put("createdAt",c.getLong(5)))
+                        }
+                        call.respondText(result.toString(),ContentType.Application.Json)
+                    }
+
+                    delete("/admin/voice-rooms/{id}") {
+                        if (!requireOwner(call)) return@delete
+                        val id=call.parameters["id"]?.toLongOrNull()
+                        if(id==null){call.respondText("""{"error":"Invalid room"}""",ContentType.Application.Json,HttpStatusCode.BadRequest);return@delete}
+                        val db=database.writableDatabase
+                        db.beginTransaction()
+                        try { db.delete("voice_rooms","room_id=?",arrayOf(id.toString())); db.delete("group_members","group_id=?",arrayOf(id.toString())); db.delete("group_messages","group_id=?",arrayOf(id.toString())); db.delete("chat_groups","id=?",arrayOf(id.toString())); db.setTransactionSuccessful() }
+                        finally { db.endTransaction() }
+                        call.respondText("""{"deleted":true}""",ContentType.Application.Json)
                     }
 
                     post("/api/groups") {
