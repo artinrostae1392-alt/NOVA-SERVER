@@ -30,7 +30,7 @@ import android.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.SecretKeyFactory
 
-private class NovaDatabase(private val service: Service) : SQLiteOpenHelper(service, "nova.db", null, 22) {
+private class NovaDatabase(private val service: Service) : SQLiteOpenHelper(service, "nova.db", null, 23) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE users (username TEXT PRIMARY KEY, salt TEXT NOT NULL, password_hash TEXT NOT NULL, is_owner INTEGER NOT NULL DEFAULT 0, banned INTEGER NOT NULL DEFAULT 0, tags TEXT NOT NULL DEFAULT '', tag_colors TEXT NOT NULL DEFAULT '{}', owner_color TEXT NOT NULL DEFAULT '#5546A8', display_name TEXT NOT NULL DEFAULT '', phone_number TEXT NOT NULL DEFAULT '', verified INTEGER NOT NULL DEFAULT 0, bio TEXT NOT NULL DEFAULT '', muted INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, recipient TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL, reply_to_id INTEGER)")
@@ -60,10 +60,16 @@ private class NovaDatabase(private val service: Service) : SQLiteOpenHelper(serv
         db.execSQL("CREATE TABLE app_settings (setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL)")
         db.execSQL("CREATE TABLE voice_rooms (room_id INTEGER PRIMARY KEY, owner TEXT NOT NULL, password_salt TEXT NOT NULL DEFAULT '', password_hash TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE user_privacy (username TEXT PRIMARY KEY, last_seen TEXT NOT NULL DEFAULT 'everyone', phone_visibility TEXT NOT NULL DEFAULT 'nobody', photo_visibility TEXT NOT NULL DEFAULT 'everyone', read_receipts INTEGER NOT NULL DEFAULT 1, forward_protection INTEGER NOT NULL DEFAULT 0)")
+        db.execSQL("CREATE TABLE user_presence (username TEXT PRIMARY KEY, last_seen_at INTEGER NOT NULL DEFAULT 0)")
+        db.execSQL("CREATE TABLE message_reads (message_id INTEGER NOT NULL, reader TEXT NOT NULL, read_at INTEGER NOT NULL, PRIMARY KEY(message_id,reader))")
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 22) {
             db.execSQL("CREATE TABLE IF NOT EXISTS user_privacy (username TEXT PRIMARY KEY, last_seen TEXT NOT NULL DEFAULT 'everyone', phone_visibility TEXT NOT NULL DEFAULT 'nobody', photo_visibility TEXT NOT NULL DEFAULT 'everyone', read_receipts INTEGER NOT NULL DEFAULT 1, forward_protection INTEGER NOT NULL DEFAULT 0)")
+        }
+        if (oldVersion < 23) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS user_presence (username TEXT PRIMARY KEY, last_seen_at INTEGER NOT NULL DEFAULT 0)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS message_reads (message_id INTEGER NOT NULL, reader TEXT NOT NULL, read_at INTEGER NOT NULL, PRIMARY KEY(message_id,reader))")
         }
         if (oldVersion < 21) {
             db.execSQL("PRAGMA foreign_keys=OFF")
@@ -208,6 +214,7 @@ class ServerService : Service() {
                         }
                         val userSockets = liveSockets.getOrPut(user) { CopyOnWriteArraySet() }
                         userSockets.add(this)
+                        database.writableDatabase.delete("user_presence", "username=?", arrayOf(user))
                         try {
                             send(Frame.Text("""{"type":"connected"}"""))
                             for (frame in incoming) {
@@ -283,7 +290,11 @@ class ServerService : Service() {
                             }
                         } finally {
                             userSockets.remove(this)
-                            if (userSockets.isEmpty()) liveSockets.remove(user, userSockets)
+                            if (userSockets.isEmpty()) {
+                                liveSockets.remove(user, userSockets)
+                                val presence = android.content.ContentValues().apply { put("username", user); put("last_seen_at", System.currentTimeMillis()) }
+                                database.writableDatabase.insertWithOnConflict("user_presence", null, presence, SQLiteDatabase.CONFLICT_REPLACE)
+                            }
                         }
                     }
                     get("/") { call.respondText("""{"name":"NOVA Server","api":"v1"}""", ContentType.Application.Json) }
@@ -1643,6 +1654,15 @@ class ServerService : Service() {
                                     .put("verified", it.getInt(6) == 1)
                                     .put("bio", it.getString(7))
                                 if (canSeePhone) profile.put("phoneNumber", it.getString(8))
+                                val seenCursor = database.readableDatabase.rawQuery("SELECT last_seen FROM user_privacy WHERE username=?", arrayOf(username))
+                                val seenVisibility = seenCursor.use { p -> if (p.moveToFirst()) p.getString(0) else "everyone" }
+                                val isOnline = liveSockets[username]?.isNotEmpty() == true
+                                val canSeeLastSeen = viewer == username || seenVisibility == "everyone" || (seenVisibility == "contacts" && viewer != null && database.readableDatabase.rawQuery("SELECT 1 FROM messages WHERE (sender=? AND recipient=?) OR (sender=? AND recipient=?) LIMIT 1", arrayOf(username, viewer, viewer, username)).use { it.moveToFirst() })
+                                if (canSeeLastSeen) {
+                                    val lastCursor = database.readableDatabase.rawQuery("SELECT last_seen_at FROM user_presence WHERE username=?", arrayOf(username))
+                                    val lastAt = lastCursor.use { p -> if (p.moveToFirst()) p.getLong(0) else 0L }
+                                    profile.put("online", isOnline).put("lastSeenAt", if (isOnline) 0L else lastAt)
+                                }
                                 call.respondText(profile.toString(), ContentType.Application.Json)
                             }
                         }
@@ -1688,13 +1708,29 @@ class ServerService : Service() {
                         call.respondText("""{"sent":true}""", ContentType.Application.Json)
                     }
 
+                    post("/api/messages/read") {
+                        val user = authenticated(call)
+                        if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@post }
+                        val input = JSONObject(call.receiveText())
+                        val other = input.optString("with").trim().lowercase()
+                        if (other.isBlank()) { call.respondText("""{"error":"Conversation required"}""", ContentType.Application.Json, HttpStatusCode.BadRequest); return@post }
+                        val allowed = database.readableDatabase.rawQuery("SELECT read_receipts FROM user_privacy WHERE username=?", arrayOf(other)).use { it.moveToFirst() && it.getInt(0)==1 }
+                        if (allowed) {
+                            val db = database.writableDatabase
+                            val now = System.currentTimeMillis()
+                            db.execSQL("INSERT OR REPLACE INTO message_reads(message_id,reader,read_at) SELECT id,?,? FROM messages WHERE sender=? AND recipient=?", arrayOf(user, now, other, user))
+                            notifyLive(other, "read_receipt")
+                        }
+                        call.respondText(JSONObject().put("markedRead",true).put("receiptsAllowed",allowed).toString(), ContentType.Application.Json)
+                    }
+
                     get("/api/messages") {
                         val user = authenticated(call)
                         if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@get }
                         val other = call.request.queryParameters["with"]?.trim()?.lowercase().orEmpty()
-                        val cursor = database.readableDatabase.rawQuery("SELECT m.id,m.sender,m.recipient,m.body,m.created_at,u.is_owner,u.tags,u.tag_colors,u.owner_color,u.display_name,u.verified,m.reply_to_id,(SELECT body FROM messages r WHERE r.id=m.reply_to_id),(SELECT sender FROM messages r WHERE r.id=m.reply_to_id) FROM messages m JOIN users u ON u.username=m.sender WHERE ((m.sender=? AND m.recipient=?) OR (m.sender=? AND m.recipient=?)) AND NOT EXISTS (SELECT 1 FROM message_hides h WHERE h.username=? AND h.message_type='direct' AND h.message_id=m.id) AND m.created_at>COALESCE((SELECT hidden_at FROM conversation_hides ch WHERE ch.username=? AND ch.peer=?),0) ORDER BY m.id DESC LIMIT 100", arrayOf(user, other, other, user, user, user, other))
+                        val cursor = database.readableDatabase.rawQuery("SELECT m.id,m.sender,m.recipient,m.body,m.created_at,u.is_owner,u.tags,u.tag_colors,u.owner_color,u.display_name,u.verified,m.reply_to_id,(SELECT body FROM messages r WHERE r.id=m.reply_to_id),(SELECT sender FROM messages r WHERE r.id=m.reply_to_id),EXISTS(SELECT 1 FROM message_reads mr WHERE mr.message_id=m.id AND mr.reader=m.recipient) FROM messages m JOIN users u ON u.username=m.sender WHERE ((m.sender=? AND m.recipient=?) OR (m.sender=? AND m.recipient=?)) AND NOT EXISTS (SELECT 1 FROM message_hides h WHERE h.username=? AND h.message_type='direct' AND h.message_id=m.id) AND m.created_at>COALESCE((SELECT hidden_at FROM conversation_hides ch WHERE ch.username=? AND ch.peer=?),0) ORDER BY m.id DESC LIMIT 100", arrayOf(user, other, other, user, user, user, other))
                         val result = JSONArray()
-                        cursor.use { while (it.moveToNext()) result.put(JSONObject().put("id",it.getLong(0)).put("from",it.getString(1)).put("to",it.getString(2)).put("text",it.getString(3)).put("time",it.getLong(4)).put("owner",it.getInt(5)==1).put("tags",JSONArray(it.getString(6).split('|').filter { tag -> tag.isNotBlank() })).put("tagColors",JSONObject(it.getString(7))).put("ownerColor",it.getString(8)).put("fromName",it.getString(9).ifBlank { it.getString(1) }).put("verified",it.getInt(10)==1).put("replyToId",it.getLong(11)).put("replyText",if(it.isNull(12)) "" else it.getString(12)).put("replySender",if(it.isNull(13)) "" else it.getString(13))) }
+                        cursor.use { while (it.moveToNext()) result.put(JSONObject().put("id",it.getLong(0)).put("from",it.getString(1)).put("to",it.getString(2)).put("text",it.getString(3)).put("time",it.getLong(4)).put("owner",it.getInt(5)==1).put("tags",JSONArray(it.getString(6).split('|').filter { tag -> tag.isNotBlank() })).put("tagColors",JSONObject(it.getString(7))).put("ownerColor",it.getString(8)).put("fromName",it.getString(9).ifBlank { it.getString(1) }).put("verified",it.getInt(10)==1).put("replyToId",it.getLong(11)).put("replyText",if(it.isNull(12)) "" else it.getString(12)).put("replySender",if(it.isNull(13)) "" else it.getString(13)).put("read",it.getInt(14)==1)) }
                         call.respondText(result.toString(), ContentType.Application.Json)
                     }
                 }
