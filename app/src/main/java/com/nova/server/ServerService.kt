@@ -64,13 +64,6 @@ private class NovaDatabase(private val service: Service) : SQLiteOpenHelper(serv
         db.execSQL("CREATE TABLE message_reads (message_id INTEGER NOT NULL, reader TEXT NOT NULL, read_at INTEGER NOT NULL, PRIMARY KEY(message_id,reader))")
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        if (oldVersion < 22) {
-            db.execSQL("CREATE TABLE IF NOT EXISTS user_privacy (username TEXT PRIMARY KEY, last_seen TEXT NOT NULL DEFAULT 'everyone', phone_visibility TEXT NOT NULL DEFAULT 'nobody', photo_visibility TEXT NOT NULL DEFAULT 'everyone', read_receipts INTEGER NOT NULL DEFAULT 1, forward_protection INTEGER NOT NULL DEFAULT 0)")
-        }
-        if (oldVersion < 23) {
-            db.execSQL("CREATE TABLE IF NOT EXISTS user_presence (username TEXT PRIMARY KEY, last_seen_at INTEGER NOT NULL DEFAULT 0)")
-            db.execSQL("CREATE TABLE IF NOT EXISTS message_reads (message_id INTEGER NOT NULL, reader TEXT NOT NULL, read_at INTEGER NOT NULL, PRIMARY KEY(message_id,reader))")
-        }
         if (oldVersion < 21) {
             db.execSQL("PRAGMA foreign_keys=OFF")
             val tables = listOf("users","messages","reports","chat_groups","group_members","group_messages","channels","channel_members","channel_posts","channel_discussion_messages","media_files","app_releases","notifications","auth_sessions","message_hides","conversation_hides","saved_messages","support_messages","app_settings","voice_rooms")
@@ -85,6 +78,13 @@ private class NovaDatabase(private val service: Service) : SQLiteOpenHelper(serv
             }
             File(service.filesDir, "media").deleteRecursively()
             return
+        }
+        if (oldVersion < 22) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS user_privacy (username TEXT PRIMARY KEY, last_seen TEXT NOT NULL DEFAULT 'everyone', phone_visibility TEXT NOT NULL DEFAULT 'nobody', photo_visibility TEXT NOT NULL DEFAULT 'everyone', read_receipts INTEGER NOT NULL DEFAULT 1, forward_protection INTEGER NOT NULL DEFAULT 0)")
+        }
+        if (oldVersion < 23) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS user_presence (username TEXT PRIMARY KEY, last_seen_at INTEGER NOT NULL DEFAULT 0)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS message_reads (message_id INTEGER NOT NULL, reader TEXT NOT NULL, read_at INTEGER NOT NULL, PRIMARY KEY(message_id,reader))")
         }
         if (oldVersion < 20) {
             db.execSQL("ALTER TABLE messages ADD COLUMN reply_to_id INTEGER")
