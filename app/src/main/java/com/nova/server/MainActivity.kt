@@ -48,16 +48,16 @@ import java.net.URL
 
 private const val SERVER_API = "http://127.0.0.1:8787"
 internal object LocalAdminAccess { @Volatile var key: String = "" }
-private val ServerTeal = Color(0xFF087F78)
+private val ServerTeal = Color(0xFF3390EC)
 private val ServerInk = Color(0xFF172B35)
 private val ServerMuted = Color(0xFF7C8B93)
-private val ServerBg = Color(0xFFF2F6F6)
+private val ServerBg = Color(0xFFF1F3F6)
 
 class MainActivity : ComponentActivity() {
     private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = android.graphics.Color.rgb(8, 127, 120)
+        window.statusBarColor = android.graphics.Color.rgb(51, 144, 236)
         window.navigationBarColor = android.graphics.Color.rgb(255, 255, 255)
         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         setContent { CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Rtl) { ServerRoot() } }
@@ -352,14 +352,14 @@ private fun ServerRoot() {
             }
         ) { padding ->
             Column(Modifier.fillMaxSize().padding(padding)) {
-                Row(Modifier.fillMaxWidth().background(ServerTeal).padding(horizontal = 20.dp, vertical = 17.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(46.dp).background(Color.White.copy(alpha = 0.17f), RoundedCornerShape(15.dp)), contentAlignment = Alignment.Center) {
+                Row(Modifier.fillMaxWidth().background(ServerTeal).padding(horizontal = 18.dp, vertical = 15.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(46.dp).background(Color.White.copy(alpha = 0.18f), RoundedCornerShape(16.dp)), contentAlignment = Alignment.Center) {
                         Text("N", color = Color.White, fontWeight = FontWeight.Black, fontSize = 27.sp)
                     }
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Text("NOVA SERVER", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 20.sp, letterSpacing = 1.sp)
-                        Text("مرکز مدیریت سرور", color = Color(0xFFD8F2EF), fontSize = 11.sp)
+                        Text("NOVA", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 22.sp, letterSpacing = 1.2.sp)
+                        Text("مرکز مدیریت و کنترل سرور", color = Color(0xFFE5F2FF), fontSize = 11.sp)
                     }
                     Surface(color = if (running) Color(0xFFCBF4E4) else Color(0xFFFFE7CC), shape = RoundedCornerShape(20.dp)) {
                         Text(if (running) "فعال" else "متوقف", color = if (running) Color(0xFF16724E) else Color(0xFF98601C), modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp), fontSize = 11.sp, fontWeight = FontWeight.Bold)
