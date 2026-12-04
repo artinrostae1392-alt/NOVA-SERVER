@@ -30,7 +30,7 @@ import android.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.SecretKeyFactory
 
-private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.db", null, 20) {
+private class NovaDatabase(private val service: Service) : SQLiteOpenHelper(service, "nova.db", null, 21) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE users (username TEXT PRIMARY KEY, salt TEXT NOT NULL, password_hash TEXT NOT NULL, is_owner INTEGER NOT NULL DEFAULT 0, banned INTEGER NOT NULL DEFAULT 0, tags TEXT NOT NULL DEFAULT '', tag_colors TEXT NOT NULL DEFAULT '{}', owner_color TEXT NOT NULL DEFAULT '#5546A8', display_name TEXT NOT NULL DEFAULT '', phone_number TEXT NOT NULL DEFAULT '', verified INTEGER NOT NULL DEFAULT 0, bio TEXT NOT NULL DEFAULT '', muted INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, recipient TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL, reply_to_id INTEGER)")
@@ -61,6 +61,21 @@ private class NovaDatabase(service: Service) : SQLiteOpenHelper(service, "nova.d
         db.execSQL("CREATE TABLE voice_rooms (room_id INTEGER PRIMARY KEY, owner TEXT NOT NULL, password_salt TEXT NOT NULL DEFAULT '', password_hash TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL)")
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 21) {
+            db.execSQL("PRAGMA foreign_keys=OFF")
+            val tables = listOf("users","messages","reports","chat_groups","group_members","group_messages","channels","channel_members","channel_posts","channel_discussion_messages","media_files","app_releases","notifications","auth_sessions","message_hides","conversation_hides","saved_messages","support_messages","app_settings","voice_rooms")
+            db.beginTransaction()
+            try {
+                tables.forEach { table -> db.execSQL("DROP TABLE IF EXISTS " + table) }
+                onCreate(db)
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+                db.execSQL("PRAGMA foreign_keys=ON")
+            }
+            File(service.filesDir, "media").deleteRecursively()
+            return
+        }
         if (oldVersion < 20) {
             db.execSQL("ALTER TABLE messages ADD COLUMN reply_to_id INTEGER")
             db.execSQL("ALTER TABLE group_messages ADD COLUMN reply_to_id INTEGER")
