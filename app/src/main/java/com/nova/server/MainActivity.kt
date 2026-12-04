@@ -49,9 +49,9 @@ import java.net.URL
 private const val SERVER_API = "http://127.0.0.1:8787"
 internal object LocalAdminAccess { @Volatile var key: String = "" }
 private val ServerTeal = Color(0xFF3390EC)
-private val ServerInk = Color(0xFF172B35)
-private val ServerMuted = Color(0xFF7C8B93)
-private val ServerBg = Color(0xFFF1F3F6)
+private val ServerInk = Color(0xFF182533)
+private val ServerMuted = Color(0xFF718096)
+private val ServerBg = Color(0xFFF4F7FB)
 
 class MainActivity : ComponentActivity() {
     private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -340,19 +340,19 @@ private fun ServerRoot() {
         Scaffold(
             containerColor = ServerBg,
             bottomBar = {
-                NavigationBar(containerColor = Color.White, tonalElevation = 6.dp) {
-                    NavigationBarItem(tab == 0, { tab = 0 }, icon = { Icon(Icons.Filled.Dashboard, null) }, label = { Text("داشبورد") })
-                    NavigationBarItem(tab == 1, { tab = 1 }, icon = { Icon(Icons.Filled.AdminPanelSettings, null) }, label = { Text("مدیریت") })
-                    NavigationBarItem(tab == 2, { tab = 2; refreshUsers() }, icon = { Icon(Icons.Filled.People, null) }, label = { Text("کاربران") })
-                    NavigationBarItem(tab == 3, { tab = 3; refreshReports() }, icon = { Icon(Icons.Filled.Flag, null) }, label = { Text("گزارش‌ها") })
-                    NavigationBarItem(tab == 4, { tab = 4 }, icon = { Icon(Icons.Filled.MarkEmailUnread, null) }, label = { Text("پشتیبانی") })
-                    NavigationBarItem(tab == 5, { tab = 5; refreshFeatures() }, icon = { Icon(Icons.Filled.Tune, null) }, label = { Text("امکانات") })
-                    NavigationBarItem(tab == 6, { tab = 6; refreshVoiceRooms() }, icon = { Icon(Icons.Filled.RecordVoiceOver, null) }, label = { Text("اتاق‌ها") })
+                NavigationBar(containerColor = Color.White, tonalElevation = 3.dp) {
+                    NavigationBarItem(tab == 0, { tab = 0 }, icon = { Icon(Icons.Filled.Dashboard, null) }, label = { Text("داشبورد") }, colors = NavigationBarItemDefaults.colors(selectedIconColor = ServerTeal, selectedTextColor = ServerTeal, indicatorColor = Color(0xFFE5F1FF), unselectedIconColor = ServerMuted, unselectedTextColor = ServerMuted))
+                    NavigationBarItem(tab == 1, { tab = 1 }, icon = { Icon(Icons.Filled.AdminPanelSettings, null) }, label = { Text("مدیریت") }, colors = NavigationBarItemDefaults.colors(selectedIconColor = ServerTeal, selectedTextColor = ServerTeal, indicatorColor = Color(0xFFE5F1FF), unselectedIconColor = ServerMuted, unselectedTextColor = ServerMuted))
+                    NavigationBarItem(tab == 2, { tab = 2; refreshUsers() }, icon = { Icon(Icons.Filled.People, null) }, label = { Text("کاربران") }, colors = NavigationBarItemDefaults.colors(selectedIconColor = ServerTeal, selectedTextColor = ServerTeal, indicatorColor = Color(0xFFE5F1FF), unselectedIconColor = ServerMuted, unselectedTextColor = ServerMuted))
+                    NavigationBarItem(tab == 3, { tab = 3; refreshReports() }, icon = { Icon(Icons.Filled.Flag, null) }, label = { Text("گزارش‌ها") }, colors = NavigationBarItemDefaults.colors(selectedIconColor = ServerTeal, selectedTextColor = ServerTeal, indicatorColor = Color(0xFFE5F1FF), unselectedIconColor = ServerMuted, unselectedTextColor = ServerMuted))
+                    NavigationBarItem(tab == 4, { tab = 4 }, icon = { Icon(Icons.Filled.MarkEmailUnread, null) }, label = { Text("پشتیبانی") }, colors = NavigationBarItemDefaults.colors(selectedIconColor = ServerTeal, selectedTextColor = ServerTeal, indicatorColor = Color(0xFFE5F1FF), unselectedIconColor = ServerMuted, unselectedTextColor = ServerMuted))
+                    NavigationBarItem(tab == 5, { tab = 5; refreshFeatures() }, icon = { Icon(Icons.Filled.Tune, null) }, label = { Text("امکانات") }, colors = NavigationBarItemDefaults.colors(selectedIconColor = ServerTeal, selectedTextColor = ServerTeal, indicatorColor = Color(0xFFE5F1FF), unselectedIconColor = ServerMuted, unselectedTextColor = ServerMuted))
+                    NavigationBarItem(tab == 6, { tab = 6; refreshVoiceRooms() }, icon = { Icon(Icons.Filled.RecordVoiceOver, null) }, label = { Text("اتاق‌ها") }, colors = NavigationBarItemDefaults.colors(selectedIconColor = ServerTeal, selectedTextColor = ServerTeal, indicatorColor = Color(0xFFE5F1FF), unselectedIconColor = ServerMuted, unselectedTextColor = ServerMuted))
                 }
             }
         ) { padding ->
             Column(Modifier.fillMaxSize().padding(padding)) {
-                Row(Modifier.fillMaxWidth().background(ServerTeal).padding(horizontal = 18.dp, vertical = 15.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().background(ServerTeal).padding(horizontal = 20.dp, vertical = 17.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(46.dp).background(Color.White.copy(alpha = 0.18f), RoundedCornerShape(16.dp)), contentAlignment = Alignment.Center) {
                         Text("N", color = Color.White, fontWeight = FontWeight.Black, fontSize = 27.sp)
                     }
