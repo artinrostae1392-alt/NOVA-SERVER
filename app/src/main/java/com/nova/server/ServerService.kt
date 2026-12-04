@@ -1001,7 +1001,6 @@ class ServerService : Service() {
                     post("/api/groups") {
                         val user = authenticated(call)
                         if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@post }
-                        if (!allowFeature(call, "groups", "ساخت گروه توسط مدیر غیرفعال شده است")) return@post
                         val input = JSONObject(call.receiveText())
                         val name = input.optString("name").trim().take(32)
                         if (name.length < 2) { call.respondText("""{"error":"Group name must be at least 2 characters"}""", ContentType.Application.Json, HttpStatusCode.BadRequest); return@post }
@@ -1015,10 +1014,23 @@ class ServerService : Service() {
                     get("/api/groups") {
                         val user = authenticated(call)
                         if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@get }
-                        val cursor = database.readableDatabase.rawQuery("SELECT g.id,g.name,g.owner,(SELECT COUNT(*) FROM group_members m WHERE m.group_id=g.id),g.avatar_media_id FROM chat_groups g JOIN group_members mine ON mine.group_id=g.id WHERE mine.username=? ORDER BY g.id DESC", arrayOf(user))
+                        val cursor = database.readableDatabase.rawQuery("SELECT g.id,g.name,g.owner,(SELECT COUNT(*) FROM group_members m WHERE m.group_id=g.id),g.avatar_media_id,EXISTS(SELECT 1 FROM group_members mine WHERE mine.group_id=g.id AND mine.username=?) FROM chat_groups g ORDER BY g.id DESC LIMIT 100", arrayOf(user))
                         val result = JSONArray()
-                        cursor.use { while (it.moveToNext()) result.put(JSONObject().put("id",it.getLong(0)).put("name",it.getString(1)).put("owner",it.getString(2)).put("members",it.getInt(3)).put("avatarMediaId",it.getLong(4))) }
+                        cursor.use { while (it.moveToNext()) result.put(JSONObject().put("id",it.getLong(0)).put("name",it.getString(1)).put("owner",it.getString(2)).put("members",it.getInt(3)).put("avatarMediaId",it.getLong(4)).put("joined",it.getInt(5)==1)) }
                         call.respondText(result.toString(), ContentType.Application.Json)
+                    }
+
+
+                    post("/api/groups/{id}/join") {
+                        val user = authenticated(call)
+                        if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@post }
+                        val id = call.parameters["id"]?.toLongOrNull()
+                        if (id == null) { call.respondText("""{"error":"Invalid group"}""", ContentType.Application.Json, HttpStatusCode.BadRequest); return@post }
+                        val exists = database.readableDatabase.rawQuery("SELECT 1 FROM chat_groups WHERE id=?", arrayOf(id.toString())).use { it.moveToFirst() }
+                        if (!exists) { call.respondText("""{"error":"Group not found"}""", ContentType.Application.Json, HttpStatusCode.NotFound); return@post }
+                        val values = android.content.ContentValues().apply { put("group_id",id); put("username",user); put("role","member"); put("joined_at",System.currentTimeMillis()) }
+                        database.writableDatabase.insertWithOnConflict("group_members",null,values,SQLiteDatabase.CONFLICT_IGNORE)
+                        call.respondText(JSONObject().put("joined",true).put("groupId",id).toString(),ContentType.Application.Json)
                     }
 
                     post("/api/groups/{id}/members") {
@@ -1066,7 +1078,6 @@ class ServerService : Service() {
                     post("/api/channels") {
                         val user=authenticated(call)
                         if(user==null){call.respondText("""{"error":"Authentication required"}""",ContentType.Application.Json,HttpStatusCode.Unauthorized);return@post}
-                        if (!allowFeature(call, "channels", "ساخت کانال توسط مدیر غیرفعال شده است")) return@post
                         val input=JSONObject(call.receiveText()); val name=input.optString("name").trim().take(32); val description=input.optString("description").trim().take(160)
                         if(name.length<2){call.respondText("""{"error":"Channel name must be at least 2 characters"}""",ContentType.Application.Json,HttpStatusCode.BadRequest);return@post}
                         val values=android.content.ContentValues().apply{put("name",name);put("description",description);put("owner",user);put("created_at",System.currentTimeMillis())}
@@ -1401,9 +1412,9 @@ class ServerService : Service() {
                         val user = authenticated(call)
                         if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@get }
                         val query = call.request.queryParameters["q"]?.trim().orEmpty().take(32)
-                        val cursor = database.readableDatabase.rawQuery("SELECT username FROM users WHERE username LIKE ? AND username<>? AND banned=0 ORDER BY username LIMIT 30", arrayOf("%" + query + "%", user))
+                        val cursor = database.readableDatabase.rawQuery("SELECT username,display_name FROM users WHERE (username LIKE ? OR display_name LIKE ?) AND username<>? AND banned=0 ORDER BY CASE WHEN username LIKE ? THEN 0 ELSE 1 END, username LIMIT 30", arrayOf("%" + query + "%", "%" + query + "%", user, query + "%"))
                         val result = JSONArray()
-                        cursor.use { while (it.moveToNext()) result.put(JSONObject().put("username",it.getString(0))) }
+                        cursor.use { while (it.moveToNext()) result.put(JSONObject().put("username",it.getString(0)).put("displayName",it.getString(1)?.ifBlank { it.getString(0) } ?: it.getString(0))) }
                         call.respondText(result.toString(), ContentType.Application.Json)
                     }
 
