@@ -47,6 +47,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 private const val SERVER_API = "http://127.0.0.1:8787"
+internal object LocalAdminAccess { @Volatile var key: String = "" }
 private val ServerTeal = Color(0xFF087F78)
 private val ServerInk = Color(0xFF172B35)
 private val ServerMuted = Color(0xFF7C8B93)
@@ -71,6 +72,7 @@ private suspend fun serverRequest(path: String, method: String = "GET", body: JS
         c.readTimeout = 20000
         c.setRequestProperty("Content-Type", "application/json")
         if (token != null) c.setRequestProperty("Authorization", "Bearer " + token)
+        if (path.startsWith("/admin/") && LocalAdminAccess.key.isNotBlank()) c.setRequestProperty("X-NOVA-Local-Admin", LocalAdminAccess.key)
         if (body != null) { c.doOutput = true; c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) } }
         val code = c.responseCode
         val stream = if (code in 200..299) c.inputStream else c.errorStream
@@ -111,6 +113,7 @@ private fun ServerRoot() {
     var users by remember { mutableStateOf(listOf<JSONObject>()) }
     var resetPasswordResult by remember { mutableStateOf("") }
     var resetPasswordUser by remember { mutableStateOf("") }
+    var deleteUserTarget by remember { mutableStateOf("") }
     var reports by remember { mutableStateOf(listOf<String>()) }
     var stats by remember { mutableStateOf(JSONObject()) }
     var featureFlags by remember { mutableStateOf(JSONObject().put("text_messages",true).put("photo_sharing",true).put("file_sharing",true).put("voice_messages",true).put("audio_calls",true).put("video_calls",true).put("groups",true).put("channels",true)) }
@@ -179,6 +182,15 @@ private fun ServerRoot() {
                 }
             } catch (e: Exception) { notice = e.message ?: "خواندن فایل ناموفق بود" }
         }
+    }
+
+    LaunchedEffect(Unit) {
+        val prefs = context.getSharedPreferences("nova_server_admin", android.content.Context.MODE_PRIVATE)
+        val key = prefs.getString("local_admin_key", null) ?: java.util.UUID.randomUUID().toString() + java.util.UUID.randomUUID().toString()
+        prefs.edit().putString("local_admin_key", key).apply()
+        LocalAdminAccess.key = key
+        token = "LOCAL_ADMIN"
+        owner = "مدیریت محلی"
     }
 
     fun refreshStats() {
@@ -435,44 +447,7 @@ private fun ServerRoot() {
                             item { Text("دسترسی مدیر", color = ServerInk, fontWeight = FontWeight.Bold, fontSize = 23.sp) }
                             item { Text("حساب مدیر را ثبت یا وارد کن تا بتوانی کاربران و گزارش‌ها را مدیریت کنی.", color = ServerMuted, fontSize = 12.sp) }
                             if (token == null) {
-                                item {
-                                    Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
-                                        Column(Modifier.padding(17.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                            OutlinedTextField(username, { username = it }, Modifier.fillMaxWidth(), label = { Text("نام کاربری حساب مدیر") }, singleLine = true)
-                                            OutlinedTextField(ownerPassword, { ownerPassword = it }, Modifier.fillMaxWidth(), label = { Text("گذرواژه حساب مدیر") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
-                                            Button(onClick = {
-                                                if (username.isBlank()) { notice = "نام کاربری را وارد کن"; return@Button }
-                                                busy = true
-                                                scope.launch {
-                                                    try {
-                                                        val result = JSONObject(serverRequest("/admin/owner", "POST", JSONObject().put("username", username.trim().lowercase()).put("password", ownerPassword)))
-                                                        token = result.getString("token")
-                                                        owner = result.optString("owner", username)
-                                                        notice = "دسترسی مدیر فعال شد"
-                                                        refreshStats()
-                                                        refreshFeatures()
-                                                    } catch (e: Exception) { notice = e.message ?: "ثبت مدیر ناموفق بود" }
-                                                    busy = false
-                                                }
-                                            }, enabled = running && !busy, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(13.dp)) { Text("ثبت اولین مدیر") }
-                                            OutlinedButton(onClick = {
-                                                busy = true
-                                                scope.launch {
-                                                    try {
-                                                        val result = JSONObject(serverRequest("/admin/owner/login", "POST", JSONObject().put("username", username.trim().lowercase()).put("password", ownerPassword)))
-                                                        token = result.getString("token")
-                                                        owner = result.optString("owner", username)
-                                                        ownerPassword = ""
-                                                        notice = "ورود مدیر موفق بود"
-                                                        refreshStats()
-                                                        refreshFeatures()
-                                                    } catch (e: Exception) { notice = e.message ?: "ورود مدیر ناموفق بود" }
-                                                    busy = false
-                                                }
-                                            }, enabled = running && !busy && username.isNotBlank() && ownerPassword.isNotBlank(), modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(13.dp)) { Text("ورود مدیر") }
-                                        }
-                                    }
-                                }
+                                item { Text("در حال آماده‌سازی دسترسی محلی…", color = ServerMuted) }
                             } else {
                                 item {
                                     Surface(color = Color(0xFFE0F3EB), shape = RoundedCornerShape(16.dp)) {
@@ -579,7 +554,7 @@ private fun ServerRoot() {
                                 Text("کاربران", color = ServerInk, fontWeight = FontWeight.Bold, fontSize = 23.sp, modifier = Modifier.weight(1f))
                                 IconButton(onClick = { refreshUsers() }) { Icon(Icons.Filled.Refresh, null, tint = ServerTeal) }
                             }
-                            if (token == null) Text("برای دیدن فهرست کاربران، ابتدا در بخش مدیریت وارد شو.", color = ServerMuted, fontSize = 12.sp)
+                            if (token == null) Text("دسترسی محلی در حال آماده‌سازی است.", color = ServerMuted, fontSize = 12.sp)
                             LazyColumn(verticalArrangement = Arrangement.spacedBy(9.dp)) {
                                 items(users) { user ->
                                     Surface(color = Color.White, shape = RoundedCornerShape(15.dp)) {
@@ -697,7 +672,7 @@ private fun ServerRoot() {
                         LazyColumn(contentPadding = PaddingValues(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             item { Text("اتاق‌های گفت‌وگوی گروهی", color = ServerInk, fontWeight = FontWeight.Bold, fontSize = 21.sp) }
                             item { Text("از اینجا می‌توانی اتاق بسازی یا هر اتاقی را از سرور حذف کنی. برای ساخت اتاق از برنامه پیام‌رسان، کاربر باید تگ «ویسکال» داشته باشد.", color = ServerMuted, fontSize = 12.sp) }
-                            if (token == null) item { Text("ابتدا از بخش مدیریت وارد حساب صاحب برنامه شو.", color = ServerMuted) }
+                            if (token == null) item { Text("دسترسی محلی در حال آماده‌سازی است.", color = ServerMuted) }
                             else {
                                 item {
                                     Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
@@ -735,7 +710,7 @@ private fun ServerRoot() {
                             item { Text("مدیریت قابلیت‌های پیام‌رسان", color = ServerInk, fontWeight = FontWeight.Bold, fontSize = 22.sp) }
                             item { Text("هر تغییری در این بخش روی همه کاربران اعمال می‌شود. محدودیت‌ها در خود سرور بررسی می‌شوند؛ بنابراین کاربران نمی‌توانند با نسخه قدیمی برنامه آن‌ها را دور بزنند.", color = ServerMuted, fontSize = 12.sp) }
                             if (token == null) {
-                                item { Text("برای تغییر قابلیت‌ها ابتدا از بخش مدیریت وارد حساب صاحب برنامه شو.", color = ServerMuted, fontSize = 12.sp) }
+                                item { Text("دسترسی محلی در حال آماده‌سازی است.", color = ServerMuted, fontSize = 12.sp) }
                             } else {
                                 item {
                                     Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
