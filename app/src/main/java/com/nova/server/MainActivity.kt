@@ -94,6 +94,9 @@ private fun ServerRoot() {
     }
     var running by remember { mutableStateOf(false) }
     var tab by remember { mutableIntStateOf(0) }
+    var voiceRooms by remember { mutableStateOf(listOf<JSONObject>()) }
+    var voiceRoomName by remember { mutableStateOf("") }
+    var voiceRoomPassword by remember { mutableStateOf("") }
     var token by remember { mutableStateOf<String?>(null) }
     var owner by remember { mutableStateOf("") }
     var ownerPassword by remember { mutableStateOf("") }
@@ -225,6 +228,42 @@ private fun ServerRoot() {
             } catch (e: Exception) { notice = e.message ?: "ذخیره تنظیم قابلیت ناموفق بود" }
         }
     }
+
+    fun refreshVoiceRooms() {
+        val auth = token ?: return
+        scope.launch {
+            try {
+                val rows = JSONArray(serverRequest("/admin/voice-rooms", token = auth))
+                voiceRooms = (0 until rows.length()).map { rows.getJSONObject(it) }
+            } catch (e: Exception) { notice = e.message ?: "دریافت اتاق‌ها ناموفق بود" }
+        }
+    }
+    fun createVoiceRoomFromServer() {
+        val auth = token ?: return
+        if (voiceRoomName.trim().length < 2) { notice = "نام اتاق حداقل ۲ حرف باشد"; return }
+        if (voiceRoomPassword.isNotEmpty() && voiceRoomPassword.length < 4) { notice = "رمز اتاق باید حداقل ۴ حرف باشد"; return }
+        scope.launch {
+            busy = true
+            try {
+                serverRequest("/api/voice-rooms", "POST", JSONObject().put("name",voiceRoomName.trim()).put("password",voiceRoomPassword), auth)
+                voiceRoomName = ""; voiceRoomPassword = ""
+                refreshVoiceRooms()
+                notice = "اتاق گفت‌وگوی صوتی ساخته شد"
+            } catch (e: Exception) { notice = e.message ?: "ساخت اتاق ناموفق بود" }
+            busy = false
+        }
+    }
+    fun deleteVoiceRoomFromServer(id: Long) {
+        val auth = token ?: return
+        scope.launch {
+            try {
+                serverRequest("/admin/voice-rooms/" + id, "DELETE", token = auth)
+                refreshVoiceRooms()
+                notice = "اتاق حذف شد"
+            } catch (e: Exception) { notice = e.message ?: "حذف اتاق ناموفق بود" }
+        }
+    }
+
     fun refreshUsers() {
         val auth = token ?: return
         scope.launch {
@@ -272,6 +311,7 @@ private fun ServerRoot() {
                     NavigationBarItem(tab == 3, { tab = 3; refreshReports() }, icon = { Icon(Icons.Filled.Flag, null) }, label = { Text("گزارش‌ها") })
                     NavigationBarItem(tab == 4, { tab = 4 }, icon = { Icon(Icons.Filled.MarkEmailUnread, null) }, label = { Text("پشتیبانی") })
                     NavigationBarItem(tab == 5, { tab = 5; refreshFeatures() }, icon = { Icon(Icons.Filled.Tune, null) }, label = { Text("امکانات") })
+                    NavigationBarItem(tab == 6, { tab = 6; refreshVoiceRooms() }, icon = { Icon(Icons.Filled.RecordVoiceOver, null) }, label = { Text("اتاق‌ها") })
                 }
             }
         ) { padding ->
@@ -649,6 +689,44 @@ private fun ServerRoot() {
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+
+                    6 -> {
+                        LazyColumn(contentPadding = PaddingValues(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            item { Text("اتاق‌های گفت‌وگوی گروهی", color = ServerInk, fontWeight = FontWeight.Bold, fontSize = 21.sp) }
+                            item { Text("از اینجا می‌توانی اتاق بسازی یا هر اتاقی را از سرور حذف کنی. برای ساخت اتاق از برنامه پیام‌رسان، کاربر باید تگ «ویسکال» داشته باشد.", color = ServerMuted, fontSize = 12.sp) }
+                            if (token == null) item { Text("ابتدا از بخش مدیریت وارد حساب صاحب برنامه شو.", color = ServerMuted) }
+                            else {
+                                item {
+                                    Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
+                                        Column(Modifier.fillMaxWidth().padding(15.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                                            Text("ساخت اتاق جدید", color = ServerInk, fontWeight = FontWeight.Bold)
+                                            OutlinedTextField(value = voiceRoomName, onValueChange = { voiceRoomName = it.take(32) }, label = { Text("نام اتاق") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                                            OutlinedTextField(value = voiceRoomPassword, onValueChange = { voiceRoomPassword = it.take(64) }, label = { Text("رمز اتاق (اختیاری)") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                                            Button(onClick = { createVoiceRoomFromServer() }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Filled.Add, null); Spacer(Modifier.width(6.dp)); Text("ساخت اتاق") }
+                                        }
+                                    }
+                                }
+                                item {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text("اتاق‌های ساخته‌شده", color = ServerInk, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                                        IconButton(onClick = { refreshVoiceRooms() }) { Icon(Icons.Filled.Refresh, null, tint = ServerTeal) }
+                                    }
+                                }
+                                items(voiceRooms) { room ->
+                                    Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
+                                        Row(Modifier.fillMaxWidth().padding(13.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Column(Modifier.weight(1f)) {
+                                                Text(room.optString("name"), color = ServerInk, fontWeight = FontWeight.SemiBold)
+                                                Text("سازنده: @${room.optString("owner")} · اعضا: ${room.optInt("members")} · " + if (room.optBoolean("locked")) "رمزدار" else "بدون رمز", color = ServerMuted, fontSize = 10.sp)
+                                            }
+                                            IconButton(onClick = { deleteVoiceRoomFromServer(room.optLong("id")) }) { Icon(Icons.Filled.Delete, null, tint = Color(0xFFCC4D59)) }
+                                        }
+                                    }
+                                }
+                                if (voiceRooms.isEmpty()) item { Text("هنوز اتاقی ساخته نشده است.", color = ServerMuted, fontSize = 12.sp) }
                             }
                         }
                     }
