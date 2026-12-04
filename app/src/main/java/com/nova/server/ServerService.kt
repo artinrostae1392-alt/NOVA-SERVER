@@ -1714,7 +1714,7 @@ class ServerService : Service() {
                         val input = JSONObject(call.receiveText())
                         val other = input.optString("with").trim().lowercase()
                         if (other.isBlank()) { call.respondText("""{"error":"Conversation required"}""", ContentType.Application.Json, HttpStatusCode.BadRequest); return@post }
-                        val allowed = database.readableDatabase.rawQuery("SELECT read_receipts FROM user_privacy WHERE username=?", arrayOf(user)).use { it.moveToFirst() && it.getInt(0)==1 }
+                        val allowed = database.readableDatabase.rawQuery("SELECT read_receipts FROM user_privacy WHERE username=?", arrayOf(user)).use { if (it.moveToFirst()) it.getInt(0)==1 else true }
                         if (allowed) {
                             val db = database.writableDatabase
                             val now = System.currentTimeMillis()
