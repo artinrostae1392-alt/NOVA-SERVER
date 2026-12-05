@@ -1360,10 +1360,43 @@ class ServerService : Service() {
                     get("/api/channels") {
                         val user=authenticated(call)
                         if(user==null){call.respondText("""{"error":"Authentication required"}""",ContentType.Application.Json,HttpStatusCode.Unauthorized);return@get}
-                        val cursor=database.readableDatabase.rawQuery("SELECT c.id,c.name,c.description,c.owner,(SELECT COUNT(*) FROM channel_members m WHERE m.channel_id=c.id),EXISTS(SELECT 1 FROM channel_members mine WHERE mine.channel_id=c.id AND mine.username=?),c.avatar_media_id FROM channels c ORDER BY c.id DESC",arrayOf(user))
+                        val cursor=database.readableDatabase.rawQuery("SELECT c.id,c.name,c.description,c.owner,(SELECT COUNT(*) FROM channel_members m WHERE m.channel_id=c.id),EXISTS(SELECT 1 FROM channel_members mine WHERE mine.channel_id=c.id AND mine.username=?),c.avatar_media_id,COALESCE(cs.visibility,'public'),COALESCE(cs.public_username,'') FROM channels c LEFT JOIN channel_settings cs ON cs.channel_id=c.id WHERE COALESCE(cs.visibility,'public')='public' OR EXISTS(SELECT 1 FROM channel_members mine2 WHERE mine2.channel_id=c.id AND mine2.username=?) ORDER BY c.id DESC",arrayOf(user,user))
                         val result=JSONArray()
-                        cursor.use{while(it.moveToNext())result.put(JSONObject().put("id",it.getLong(0)).put("name",it.getString(1)).put("description",it.getString(2)).put("owner",it.getString(3)).put("members",it.getInt(4)).put("joined",it.getInt(5)==1).put("avatarMediaId",it.getLong(6)))}
+                        cursor.use{while(it.moveToNext())result.put(JSONObject().put("id",it.getLong(0)).put("name",it.getString(1)).put("description",it.getString(2)).put("owner",it.getString(3)).put("members",it.getInt(4)).put("joined",it.getInt(5)==1).put("avatarMediaId",it.getLong(6)).put("visibility",it.getString(7)).put("publicUsername",it.getString(8)))}
                         call.respondText(result.toString(),ContentType.Application.Json)
+                    }
+
+                    get("/api/channels/{id}/settings") {
+                        val user=authenticated(call)
+                        if(user==null){call.respondText("""{"error":"Authentication required"}""",ContentType.Application.Json,HttpStatusCode.Unauthorized);return@get}
+                        val id=call.parameters["id"]?.toLongOrNull()
+                        if(id==null){call.respondText("""{"error":"Invalid channel"}""",ContentType.Application.Json,HttpStatusCode.BadRequest);return@get}
+                        val row=database.readableDatabase.rawQuery("SELECT c.owner,COALESCE(s.visibility,'public'),COALESCE(s.public_username,'') FROM channels c LEFT JOIN channel_settings s ON s.channel_id=c.id WHERE c.id=?",arrayOf(id.toString()))
+                        var owner="";var visibility="public";var publicUsername=""
+                        row.use{if(it.moveToFirst()){owner=it.getString(0);visibility=it.getString(1);publicUsername=it.getString(2)}else{call.respondText("""{"error":"Channel not found"}""",ContentType.Application.Json,HttpStatusCode.NotFound);return@get}}
+                        if(owner!=user){call.respondText("""{"error":"Only channel owner can view settings"}""",ContentType.Application.Json,HttpStatusCode.Forbidden);return@get}
+                        call.respondText(JSONObject().put("visibility",visibility).put("publicUsername",publicUsername).toString(),ContentType.Application.Json)
+                    }
+
+                    post("/api/channels/{id}/settings") {
+                        val user=authenticated(call)
+                        if(user==null){call.respondText("""{"error":"Authentication required"}""",ContentType.Application.Json,HttpStatusCode.Unauthorized);return@post}
+                        val id=call.parameters["id"]?.toLongOrNull()
+                        if(id==null){call.respondText("""{"error":"Invalid channel"}""",ContentType.Application.Json,HttpStatusCode.BadRequest);return@post}
+                        val owner=database.readableDatabase.rawQuery("SELECT owner FROM channels WHERE id=?",arrayOf(id.toString())).use{it.moveToFirst()&&it.getString(0)==user}
+                        if(!owner){call.respondText("""{"error":"Only channel owner can change settings"}""",ContentType.Application.Json,HttpStatusCode.Forbidden);return@post}
+                        val input=JSONObject(call.receiveText())
+                        val visibility=input.optString("visibility","private")
+                        val publicUsername=input.optString("publicUsername").trim().lowercase()
+                        if(visibility!="public"&&visibility!="private"){call.respondText("""{"error":"Invalid channel visibility"}""",ContentType.Application.Json,HttpStatusCode.BadRequest);return@post}
+                        if(visibility=="public" && !Regex("^[a-z][a-z0-9_]{4,31}$").matches(publicUsername)){call.respondText("""{"error":"Public username must be 5-32 characters, start with a letter, and contain only a-z, 0-9 or underscore"}""",ContentType.Application.Json,HttpStatusCode.BadRequest);return@post}
+                        if(visibility=="public"){
+                            val taken=database.readableDatabase.rawQuery("SELECT channel_id FROM channel_settings WHERE public_username=? AND channel_id<>?",arrayOf(publicUsername,id.toString())).use{it.moveToFirst()}
+                            if(taken){call.respondText("""{"error":"Public username is already taken"}""",ContentType.Application.Json,HttpStatusCode.Conflict);return@post}
+                        }
+                        val values=android.content.ContentValues().apply{put("channel_id",id);put("visibility",visibility);put("public_username",if(visibility=="public")publicUsername else "")}
+                        database.writableDatabase.insertWithOnConflict("channel_settings",null,values,SQLiteDatabase.CONFLICT_REPLACE)
+                        call.respondText(JSONObject().put("saved",true).put("visibility",visibility).put("publicUsername",if(visibility=="public")publicUsername else "").toString(),ContentType.Application.Json)
                     }
 
                     post("/api/channels/{id}/join") {
