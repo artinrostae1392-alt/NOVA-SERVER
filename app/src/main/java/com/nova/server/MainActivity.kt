@@ -137,11 +137,11 @@ private fun ServerRoot() {
     var stats by remember { mutableStateOf(JSONObject()) }
     var featureFlags by remember { mutableStateOf(JSONObject().put("text_messages",true).put("photo_sharing",true).put("file_sharing",true).put("voice_messages",true).put("audio_calls",true).put("video_calls",true).put("groups",true).put("channels",true)) }
     var uploadLimits by remember { mutableStateOf(JSONObject().put("photo",50).put("video",500).put("audio",100).put("voice",50).put("file",500)) }
-    var photoLimit by remember { mutableStateOf("10") }
-    var videoLimit by remember { mutableStateOf("30") }
-    var audioLimit by remember { mutableStateOf("20") }
-    var voiceLimit by remember { mutableStateOf("20") }
-    var fileLimit by remember { mutableStateOf("10") }
+    var photoLimit by remember { mutableStateOf("50") }
+    var videoLimit by remember { mutableStateOf("500") }
+    var audioLimit by remember { mutableStateOf("100") }
+    var voiceLimit by remember { mutableStateOf("50") }
+    var fileLimit by remember { mutableStateOf("500") }
     var versionCode by remember { mutableStateOf("20") }
     var versionName by remember { mutableStateOf("1.2.1" ) }
     var releaseNotes by remember { mutableStateOf("بهبودها و رفع اشکال‌ها") }
