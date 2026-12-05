@@ -30,7 +30,7 @@ import android.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.SecretKeyFactory
 
-private class NovaDatabase(private val service: Service) : SQLiteOpenHelper(service, "nova.db", null, 26) {
+private class NovaDatabase(private val service: Service) : SQLiteOpenHelper(service, "nova.db", null, 27) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE users (username TEXT PRIMARY KEY, salt TEXT NOT NULL, password_hash TEXT NOT NULL, is_owner INTEGER NOT NULL DEFAULT 0, banned INTEGER NOT NULL DEFAULT 0, tags TEXT NOT NULL DEFAULT '', tag_colors TEXT NOT NULL DEFAULT '{}', owner_color TEXT NOT NULL DEFAULT '#5546A8', display_name TEXT NOT NULL DEFAULT '', phone_number TEXT NOT NULL DEFAULT '', verified INTEGER NOT NULL DEFAULT 0, bio TEXT NOT NULL DEFAULT '', muted INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, recipient TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL, reply_to_id INTEGER)")
@@ -66,6 +66,7 @@ private class NovaDatabase(private val service: Service) : SQLiteOpenHelper(serv
         db.execSQL("CREATE TABLE channel_settings (channel_id INTEGER PRIMARY KEY, visibility TEXT NOT NULL DEFAULT 'public', public_username TEXT NOT NULL DEFAULT '', pinned_post_id INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE TABLE message_reactions (message_type TEXT NOT NULL, chat_id TEXT NOT NULL, message_id INTEGER NOT NULL, username TEXT NOT NULL, emoji TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(message_type,chat_id,message_id,username))")
         db.execSQL("CREATE TABLE pinned_messages (message_type TEXT NOT NULL, chat_id TEXT NOT NULL, message_id INTEGER NOT NULL, pinned_by TEXT NOT NULL, pinned_at INTEGER NOT NULL, PRIMARY KEY(message_type,chat_id))")
+        db.execSQL("CREATE TABLE channel_post_views (post_id INTEGER NOT NULL, username TEXT NOT NULL, viewed_at INTEGER NOT NULL, PRIMARY KEY(post_id,username))")
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 21) {
@@ -99,6 +100,9 @@ private class NovaDatabase(private val service: Service) : SQLiteOpenHelper(serv
         if (oldVersion < 26) {
             db.execSQL("CREATE TABLE IF NOT EXISTS message_reactions (message_type TEXT NOT NULL, chat_id TEXT NOT NULL, message_id INTEGER NOT NULL, username TEXT NOT NULL, emoji TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(message_type,chat_id,message_id,username))")
             db.execSQL("CREATE TABLE IF NOT EXISTS pinned_messages (message_type TEXT NOT NULL, chat_id TEXT NOT NULL, message_id INTEGER NOT NULL, pinned_by TEXT NOT NULL, pinned_at INTEGER NOT NULL, PRIMARY KEY(message_type,chat_id))")
+        }
+        if (oldVersion < 27) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS channel_post_views (post_id INTEGER NOT NULL, username TEXT NOT NULL, viewed_at INTEGER NOT NULL, PRIMARY KEY(post_id,username))")
         }
         if (oldVersion < 20) {
             db.execSQL("ALTER TABLE messages ADD COLUMN reply_to_id INTEGER")
@@ -1372,6 +1376,23 @@ class ServerService : Service() {
                         call.respondText(result.toString(),ContentType.Application.Json)
                     }
 
+                    get("/api/channels/{id}/stats") {
+                        val user=authenticated(call)
+                        if(user==null){call.respondText("""{"error":"Authentication required"}""",ContentType.Application.Json,HttpStatusCode.Unauthorized);return@get}
+                        val id=call.parameters["id"]?.toLongOrNull()
+                        if(id==null){call.respondText("""{"error":"Invalid channel"}""",ContentType.Application.Json,HttpStatusCode.BadRequest);return@get}
+                        val owner=database.readableDatabase.rawQuery("SELECT owner FROM channels WHERE id=?",arrayOf(id.toString())).use{it.moveToFirst()&&it.getString(0)==user}
+                        if(!owner){call.respondText("""{"error":"Only channel owner can view statistics"}""",ContentType.Application.Json,HttpStatusCode.Forbidden);return@get}
+                        val db=database.readableDatabase
+                        val members=db.rawQuery("SELECT COUNT(*) FROM channel_members WHERE channel_id=?",arrayOf(id.toString())).use{if(it.moveToFirst())it.getInt(0) else 0}
+                        val posts=db.rawQuery("SELECT COUNT(*) FROM channel_posts WHERE channel_id=?",arrayOf(id.toString())).use{if(it.moveToFirst())it.getInt(0) else 0}
+                        val views=db.rawQuery("SELECT COUNT(*) FROM channel_post_views v JOIN channel_posts p ON p.id=v.post_id WHERE p.channel_id=?",arrayOf(id.toString())).use{if(it.moveToFirst())it.getInt(0) else 0}
+                        val result=JSONArray()
+                        val rows=db.rawQuery("SELECT p.id,p.body,COUNT(v.username) FROM channel_posts p LEFT JOIN channel_post_views v ON v.post_id=p.id WHERE p.channel_id=? GROUP BY p.id ORDER BY p.id DESC LIMIT 20",arrayOf(id.toString()))
+                        rows.use{while(it.moveToNext())result.put(JSONObject().put("messageId",it.getLong(0)).put("preview",it.getString(1).take(90)).put("views",it.getInt(2)))}
+                        call.respondText(JSONObject().put("members",members).put("posts",posts).put("totalViews",views).put("topPosts",result).toString(),ContentType.Application.Json)
+                    }
+
                     get("/api/channels/{id}/settings") {
                         val user=authenticated(call)
                         if(user==null){call.respondText("""{"error":"Authentication required"}""",ContentType.Application.Json,HttpStatusCode.Unauthorized);return@get}
@@ -1474,6 +1495,7 @@ class ServerService : Service() {
                         val visibility=database.readableDatabase.rawQuery("SELECT COALESCE(s.visibility,'public') FROM channels c LEFT JOIN channel_settings s ON s.channel_id=c.id WHERE c.id=?",arrayOf(id.toString())).use{if(it.moveToFirst())it.getString(0) else ""}
                         if(visibility.isBlank()){call.respondText("""{"error":"Channel not found"}""",ContentType.Application.Json,HttpStatusCode.NotFound);return@get}
                         if(visibility=="private" && !isChannelMember(id,user)){call.respondText("""{"error":"Private channel access requires membership"}""",ContentType.Application.Json,HttpStatusCode.Forbidden);return@get}
+                        database.writableDatabase.execSQL("INSERT OR IGNORE INTO channel_post_views(post_id,username,viewed_at) SELECT id,?,? FROM channel_posts WHERE channel_id=?",arrayOf(user,System.currentTimeMillis(),id))
                         val cursor=database.readableDatabase.rawQuery("SELECT p.id,p.sender,p.body,p.created_at,u.is_owner,u.tags,u.tag_colors,u.owner_color,(SELECT owner FROM channels WHERE id=p.channel_id),p.reply_to_id,(SELECT body FROM channel_posts r WHERE r.id=p.reply_to_id),(SELECT sender FROM channel_posts r WHERE r.id=p.reply_to_id) FROM channel_posts p JOIN users u ON u.username=p.sender WHERE p.channel_id=? AND NOT EXISTS (SELECT 1 FROM message_hides h WHERE h.username=? AND h.message_type='channel' AND h.message_id=p.id) ORDER BY p.id DESC LIMIT 100",arrayOf(id.toString(),user))
                         val result=JSONArray()
                         cursor.use{while(it.moveToNext()){val tags=JSONArray(it.getString(5).split('|').filter{t->t.isNotBlank()});val colors=JSONObject(it.getString(6));if(it.getString(1)==it.getString(8)){tags.put("CHANNEL OWNER");colors.put("CHANNEL OWNER","#E6B84A")};result.put(JSONObject().put("id",it.getLong(0)).put("from",it.getString(1)).put("text",it.getString(2)).put("time",it.getLong(3)).put("owner",it.getInt(4)==1).put("tags",tags).put("tagColors",colors).put("ownerColor",it.getString(7)).put("replyToId",it.getLong(9)).put("replyText",if(it.isNull(10)) "" else it.getString(10)).put("replySender",if(it.isNull(11)) "" else it.getString(11)))}}
