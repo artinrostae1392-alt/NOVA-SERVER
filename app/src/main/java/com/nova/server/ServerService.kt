@@ -30,7 +30,7 @@ import android.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.SecretKeyFactory
 
-private class NovaDatabase(private val service: Service) : SQLiteOpenHelper(service, "nova.db", null, 23) {
+private class NovaDatabase(private val service: Service) : SQLiteOpenHelper(service, "nova.db", null, 24) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE users (username TEXT PRIMARY KEY, salt TEXT NOT NULL, password_hash TEXT NOT NULL, is_owner INTEGER NOT NULL DEFAULT 0, banned INTEGER NOT NULL DEFAULT 0, tags TEXT NOT NULL DEFAULT '', tag_colors TEXT NOT NULL DEFAULT '{}', owner_color TEXT NOT NULL DEFAULT '#5546A8', display_name TEXT NOT NULL DEFAULT '', phone_number TEXT NOT NULL DEFAULT '', verified INTEGER NOT NULL DEFAULT 0, bio TEXT NOT NULL DEFAULT '', muted INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, recipient TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL, reply_to_id INTEGER)")
@@ -62,6 +62,7 @@ private class NovaDatabase(private val service: Service) : SQLiteOpenHelper(serv
         db.execSQL("CREATE TABLE user_privacy (username TEXT PRIMARY KEY, last_seen TEXT NOT NULL DEFAULT 'everyone', phone_visibility TEXT NOT NULL DEFAULT 'nobody', photo_visibility TEXT NOT NULL DEFAULT 'everyone', read_receipts INTEGER NOT NULL DEFAULT 1, forward_protection INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE TABLE user_presence (username TEXT PRIMARY KEY, last_seen_at INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE TABLE message_reads (message_id INTEGER NOT NULL, reader TEXT NOT NULL, read_at INTEGER NOT NULL, PRIMARY KEY(message_id,reader))")
+        db.execSQL("CREATE TABLE invite_links (token TEXT PRIMARY KEY, entity_type TEXT NOT NULL, entity_id INTEGER NOT NULL, created_by TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL DEFAULT 0, max_uses INTEGER NOT NULL DEFAULT 0, uses INTEGER NOT NULL DEFAULT 0, revoked INTEGER NOT NULL DEFAULT 0)")
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 21) {
@@ -85,6 +86,9 @@ private class NovaDatabase(private val service: Service) : SQLiteOpenHelper(serv
         if (oldVersion < 23) {
             db.execSQL("CREATE TABLE IF NOT EXISTS user_presence (username TEXT PRIMARY KEY, last_seen_at INTEGER NOT NULL DEFAULT 0)")
             db.execSQL("CREATE TABLE IF NOT EXISTS message_reads (message_id INTEGER NOT NULL, reader TEXT NOT NULL, read_at INTEGER NOT NULL, PRIMARY KEY(message_id,reader))")
+        }
+        if (oldVersion < 24) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS invite_links (token TEXT PRIMARY KEY, entity_type TEXT NOT NULL, entity_id INTEGER NOT NULL, created_by TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL DEFAULT 0, max_uses INTEGER NOT NULL DEFAULT 0, uses INTEGER NOT NULL DEFAULT 0, revoked INTEGER NOT NULL DEFAULT 0)")
         }
         if (oldVersion < 20) {
             db.execSQL("ALTER TABLE messages ADD COLUMN reply_to_id INTEGER")
@@ -1157,6 +1161,128 @@ class ServerService : Service() {
                         call.respondText(result.toString(), ContentType.Application.Json)
                     }
 
+
+                    post("/api/groups/{id}/invite-links") {
+                        val user = authenticated(call)
+                        if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@post }
+                        val id = call.parameters["id"]?.toLongOrNull()
+                        if (id == null) { call.respondText("""{"error":"Invalid group"}""", ContentType.Application.Json, HttpStatusCode.BadRequest); return@post }
+                        val owner = database.readableDatabase.rawQuery("SELECT owner FROM chat_groups WHERE id=?", arrayOf(id.toString())).use { it.moveToFirst() && it.getString(0) == user }
+                        if (!owner) { call.respondText("""{"error":"Only the group owner can create invite links"}""", ContentType.Application.Json, HttpStatusCode.Forbidden); return@post }
+                        val input = JSONObject(call.receiveText())
+                        val expiresIn = input.optLong("expiresInSeconds", 0L).coerceIn(0L, 2592000L)
+                        val maxUses = input.optInt("maxUses", 0).coerceIn(0, 10000)
+                        val bytes = ByteArray(24).also { SecureRandom().nextBytes(it) }
+                        val token = Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+                        val now = System.currentTimeMillis()
+                        val expiresAt = if (expiresIn == 0L) 0L else now + expiresIn * 1000L
+                        val values = android.content.ContentValues().apply {
+                            put("token", token); put("entity_type", "group"); put("entity_id", id); put("created_by", user)
+                            put("created_at", now); put("expires_at", expiresAt); put("max_uses", maxUses)
+                        }
+                        database.writableDatabase.insert("invite_links", null, values)
+                        call.respondText(JSONObject().put("token", token).put("inviteUrl", "nova://join/" + token)
+                            .put("expiresAt", expiresAt).put("maxUses", maxUses).put("uses", 0).toString(), ContentType.Application.Json)
+                    }
+
+                    get("/api/groups/{id}/invite-links") {
+                        val user = authenticated(call)
+                        if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@get }
+                        val id = call.parameters["id"]?.toLongOrNull()
+                        if (id == null) { call.respondText("""{"error":"Invalid group"}""", ContentType.Application.Json, HttpStatusCode.BadRequest); return@get }
+                        val owner = database.readableDatabase.rawQuery("SELECT owner FROM chat_groups WHERE id=?", arrayOf(id.toString())).use { it.moveToFirst() && it.getString(0) == user }
+                        if (!owner) { call.respondText("""{"error":"Only the group owner can view invite links"}""", ContentType.Application.Json, HttpStatusCode.Forbidden); return@get }
+                        val rows = database.readableDatabase.rawQuery("SELECT token,created_at,expires_at,max_uses,uses,revoked FROM invite_links WHERE entity_type='group' AND entity_id=? ORDER BY created_at DESC", arrayOf(id.toString()))
+                        val result = JSONArray()
+                        rows.use { while (it.moveToNext()) result.put(JSONObject().put("token", it.getString(0)).put("inviteUrl", "nova://join/" + it.getString(0)).put("createdAt", it.getLong(1)).put("expiresAt", it.getLong(2)).put("maxUses", it.getInt(3)).put("uses", it.getInt(4)).put("revoked", it.getInt(5) == 1)) }
+                        call.respondText(result.toString(), ContentType.Application.Json)
+                    }
+
+                    post("/api/channels/{id}/invite-links") {
+                        val user = authenticated(call)
+                        if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@post }
+                        val id = call.parameters["id"]?.toLongOrNull()
+                        if (id == null) { call.respondText("""{"error":"Invalid channel"}""", ContentType.Application.Json, HttpStatusCode.BadRequest); return@post }
+                        val owner = database.readableDatabase.rawQuery("SELECT owner FROM channels WHERE id=?", arrayOf(id.toString())).use { it.moveToFirst() && it.getString(0) == user }
+                        if (!owner) { call.respondText("""{"error":"Only the channel owner can create invite links"}""", ContentType.Application.Json, HttpStatusCode.Forbidden); return@post }
+                        val input = JSONObject(call.receiveText())
+                        val expiresIn = input.optLong("expiresInSeconds", 0L).coerceIn(0L, 2592000L)
+                        val maxUses = input.optInt("maxUses", 0).coerceIn(0, 10000)
+                        val bytes = ByteArray(24).also { SecureRandom().nextBytes(it) }
+                        val token = Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+                        val now = System.currentTimeMillis()
+                        val expiresAt = if (expiresIn == 0L) 0L else now + expiresIn * 1000L
+                        val values = android.content.ContentValues().apply {
+                            put("token", token); put("entity_type", "channel"); put("entity_id", id); put("created_by", user)
+                            put("created_at", now); put("expires_at", expiresAt); put("max_uses", maxUses)
+                        }
+                        database.writableDatabase.insert("invite_links", null, values)
+                        call.respondText(JSONObject().put("token", token).put("inviteUrl", "nova://join/" + token)
+                            .put("expiresAt", expiresAt).put("maxUses", maxUses).put("uses", 0).toString(), ContentType.Application.Json)
+                    }
+
+                    get("/api/channels/{id}/invite-links") {
+                        val user = authenticated(call)
+                        if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@get }
+                        val id = call.parameters["id"]?.toLongOrNull()
+                        if (id == null) { call.respondText("""{"error":"Invalid channel"}""", ContentType.Application.Json, HttpStatusCode.BadRequest); return@get }
+                        val owner = database.readableDatabase.rawQuery("SELECT owner FROM channels WHERE id=?", arrayOf(id.toString())).use { it.moveToFirst() && it.getString(0) == user }
+                        if (!owner) { call.respondText("""{"error":"Only the channel owner can view invite links"}""", ContentType.Application.Json, HttpStatusCode.Forbidden); return@get }
+                        val rows = database.readableDatabase.rawQuery("SELECT token,created_at,expires_at,max_uses,uses,revoked FROM invite_links WHERE entity_type='channel' AND entity_id=? ORDER BY created_at DESC", arrayOf(id.toString()))
+                        val result = JSONArray()
+                        rows.use { while (it.moveToNext()) result.put(JSONObject().put("token", it.getString(0)).put("inviteUrl", "nova://join/" + it.getString(0)).put("createdAt", it.getLong(1)).put("expiresAt", it.getLong(2)).put("maxUses", it.getInt(3)).put("uses", it.getInt(4)).put("revoked", it.getInt(5) == 1)) }
+                        call.respondText(result.toString(), ContentType.Application.Json)
+                    }
+
+                    post("/api/invites/{token}/join") {
+                        val user = authenticated(call)
+                        if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@post }
+                        val token = call.parameters["token"].orEmpty()
+                        val db = database.writableDatabase
+                        db.beginTransaction()
+                        try {
+                            val row = db.rawQuery("SELECT entity_type,entity_id,expires_at,max_uses,uses,revoked FROM invite_links WHERE token=?", arrayOf(token))
+                            var type = ""
+                            var entityId = 0L
+                            var expiresAt = 0L
+                            var maxUses = 0
+                            var uses = 0
+                            var revoked = true
+                            row.use { if (it.moveToFirst()) { type=it.getString(0); entityId=it.getLong(1); expiresAt=it.getLong(2); maxUses=it.getInt(3); uses=it.getInt(4); revoked=it.getInt(5)==1 } }
+                            if (type.isBlank() || revoked || (expiresAt > 0L && expiresAt <= System.currentTimeMillis()) || (maxUses > 0 && uses >= maxUses)) {
+                                call.respondText("""{"error":"Invite link is invalid, expired, revoked, or already used"}""", ContentType.Application.Json, HttpStatusCode.GONE)
+                                return@post
+                            }
+                            val exists = if (type == "group") db.rawQuery("SELECT 1 FROM chat_groups WHERE id=?", arrayOf(entityId.toString())).use { it.moveToFirst() }
+                                else db.rawQuery("SELECT 1 FROM channels WHERE id=?", arrayOf(entityId.toString())).use { it.moveToFirst() }
+                            if (!exists) { call.respondText("""{"error":"The invited chat no longer exists"}""", ContentType.Application.Json, HttpStatusCode.NOT_FOUND); return@post }
+                            val values = android.content.ContentValues().apply {
+                                if (type == "group") { put("group_id", entityId); put("username", user); put("role", "member"); put("joined_at", System.currentTimeMillis()) }
+                                else { put("channel_id", entityId); put("username", user); put("joined_at", System.currentTimeMillis()) }
+                            }
+                            val table = if (type == "group") "group_members" else "channel_members"
+                            val inserted = db.insertWithOnConflict(table, null, values, SQLiteDatabase.CONFLICT_IGNORE)
+                            if (inserted != -1L) db.execSQL("UPDATE invite_links SET uses=uses+1 WHERE token=?", arrayOf(token))
+                            db.setTransactionSuccessful()
+                            call.respondText(JSONObject().put("joined", inserted != -1L).put("type", type).put("id", entityId).toString(), ContentType.Application.Json)
+                        } finally { db.endTransaction() }
+                    }
+
+                    delete("/api/invite-links/{token}") {
+                        val user = authenticated(call)
+                        if (user == null) { call.respondText("""{"error":"Authentication required"}""", ContentType.Application.Json, HttpStatusCode.Unauthorized); return@delete }
+                        val token = call.parameters["token"].orEmpty()
+                        val row = database.readableDatabase.rawQuery("SELECT entity_type,entity_id FROM invite_links WHERE token=?", arrayOf(token))
+                        var type = ""
+                        var id = 0L
+                        row.use { if (it.moveToFirst()) { type=it.getString(0); id=it.getLong(1) } }
+                        if (type.isBlank()) { call.respondText("""{"error":"Invite link not found"}""", ContentType.Application.Json, HttpStatusCode.NotFound); return@delete }
+                        val owner = if (type == "group") database.readableDatabase.rawQuery("SELECT owner FROM chat_groups WHERE id=?", arrayOf(id.toString())).use { it.moveToFirst() && it.getString(0) == user }
+                            else database.readableDatabase.rawQuery("SELECT owner FROM channels WHERE id=?", arrayOf(id.toString())).use { it.moveToFirst() && it.getString(0) == user }
+                        if (!owner) { call.respondText("""{"error":"Only the chat owner can revoke this link"}""", ContentType.Application.Json, HttpStatusCode.Forbidden); return@delete }
+                        database.writableDatabase.execSQL("UPDATE invite_links SET revoked=1 WHERE token=?", arrayOf(token))
+                        call.respondText("""{"revoked":true}""", ContentType.Application.Json)
+                    }
 
                     post("/api/groups/{id}/join") {
                         val user = authenticated(call)
