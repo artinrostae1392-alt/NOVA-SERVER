@@ -1404,6 +1404,9 @@ class ServerService : Service() {
                         if(user==null){call.respondText("""{"error":"Authentication required"}""",ContentType.Application.Json,HttpStatusCode.Unauthorized);return@post}
                         val id=call.parameters["id"]?.toLongOrNull()
                         if(id==null){call.respondText("""{"error":"Invalid channel"}""",ContentType.Application.Json,HttpStatusCode.BadRequest);return@post}
+                        val channelVisibility=database.readableDatabase.rawQuery("SELECT COALESCE(s.visibility,'public') FROM channels c LEFT JOIN channel_settings s ON s.channel_id=c.id WHERE c.id=?",arrayOf(id.toString())).use{if(it.moveToFirst())it.getString(0) else ""}
+                        if(channelVisibility.isBlank()){call.respondText("""{"error":"Channel not found"}""",ContentType.Application.Json,HttpStatusCode.NotFound);return@post}
+                        if(channelVisibility=="private" && !isChannelMember(id,user)){call.respondText("""{"error":"This is a private channel. Use an invite link to join."}""",ContentType.Application.Json,HttpStatusCode.Forbidden);return@post}
                         val values=android.content.ContentValues().apply{put("channel_id",id);put("username",user);put("joined_at",System.currentTimeMillis())}
                         val inserted=database.writableDatabase.insertWithOnConflict("channel_members",null,values,SQLiteDatabase.CONFLICT_IGNORE)
                         call.respondText(JSONObject().put("joined",inserted!=-1L).toString(),ContentType.Application.Json)
