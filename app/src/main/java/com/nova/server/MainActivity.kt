@@ -82,17 +82,36 @@ private suspend fun serverRequest(path: String, method: String = "GET", body: JS
     } finally { c.disconnect() }
 }
 
+private fun readNovaNetworkAddresses(): List<Pair<String, String>> {
+    return try {
+        Collections.list(NetworkInterface.getNetworkInterfaces())
+            .filter { it.isUp && !it.isLoopback }
+            .flatMap { network ->
+                val label = when {
+                    network.name.startsWith("wlan", true) || network.name.startsWith("wifi", true) -> "Wi-Fi"
+                    network.name.startsWith("rmnet", true) || network.name.startsWith("ccmni", true) || network.name.startsWith("pdp", true) -> "Mobile"
+                    else -> "Network"
+                }
+                Collections.list(network.inetAddresses)
+                    .filter { it is Inet4Address && !it.isLoopbackAddress && it.isSiteLocalAddress }
+                    .mapNotNull { address -> address.hostAddress?.let { label to it } }
+            }
+            .distinctBy { it.second }
+            .sortedBy { when (it.first) { "Wi-Fi" -> 0; "Mobile" -> 1; else -> 2 } }
+    } catch (_: Exception) { emptyList() }
+}
+
 @Composable
 private fun ServerRoot() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val localServerAddress = remember {
-        try {
-            Collections.list(NetworkInterface.getNetworkInterfaces())
-                .flatMap { Collections.list(it.inetAddresses) }
-                .firstOrNull { it is Inet4Address && !it.isLoopbackAddress && it.isSiteLocalAddress }
-                ?.hostAddress ?: "IP پیدا نشد"
-        } catch (_: Exception) { "IP پیدا نشد" }
+    var networkAddresses by remember { mutableStateOf(readNovaNetworkAddresses()) }
+    val localServerAddress = networkAddresses.firstOrNull()?.second ?: "IP پیدا نشد"
+    LaunchedEffect(Unit) {
+        while (true) {
+            networkAddresses = readNovaNetworkAddresses()
+            delay(3000)
+        }
     }
     var running by remember { mutableStateOf(false) }
     var tab by remember { mutableIntStateOf(0) }
@@ -378,7 +397,8 @@ private fun ServerRoot() {
                                         }
                                         Spacer(Modifier.height(12.dp))
                                         Text(if (running) "سرور NOVA روشن است" else "سرور NOVA خاموش است", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 22.sp)
-                                        Text("نشانی اتصال: http://" + localServerAddress + ":8787", color = Color(0xFFC6DDF2), fontSize = 12.sp)
+                                        Text("نشانی‌های شبکه محلی: " + (networkAddresses.joinToString("  |  ") { "${it.first}: ${it.second}" }.ifBlank { "IP پیدا نشد" }), color = Color(0xFFC6DDF2), fontSize = 11.sp)
+                                        Text("درگاه: 8787 · آدرس‌ها با تغییر Wi-Fi یا اینترنت سیم‌کارت خودکار تازه می‌شوند.", color = Color(0xFFB6CECE), fontSize = 10.sp)
                                         Spacer(Modifier.height(18.dp))
                                         Button(
                                             onClick = {
