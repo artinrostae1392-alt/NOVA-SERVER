@@ -1571,9 +1571,10 @@ class ServerService : Service() {
                         if(replyToId!=null && !database.readableDatabase.rawQuery("SELECT 1 FROM channel_posts WHERE id=? AND channel_id=?",arrayOf(replyToId.toString(),id.toString())).use{it.moveToFirst()}){call.respondText("""{"error":"Reply target not found in this channel"}""",ContentType.Application.Json,HttpStatusCode.BadRequest);return@post}
                         if(body.isBlank()||body.length>4000){call.respondText("""{"error":"Post must be 1-4000 characters"}""",ContentType.Application.Json,HttpStatusCode.BadRequest);return@post}
                         val values=android.content.ContentValues().apply{put("channel_id",id);put("sender",user);put("body",body);put("created_at",System.currentTimeMillis());if(replyToId!=null)put("reply_to_id",replyToId)}
-                        database.writableDatabase.insert("channel_posts",null,values)
+                        val postId=database.writableDatabase.insert("channel_posts",null,values)
+                        if(postId<=0L){call.respondText("""{"error":"ذخیره پست کانال ناموفق بود"}""",ContentType.Application.Json,HttpStatusCode.InternalServerError);return@post}
                         notifyChannelMembers(id,"channel_post",user)
-                        call.respondText("""{"published":true}""",ContentType.Application.Json)
+                        call.respondText(JSONObject().put("published",true).put("messageId",postId).toString(),ContentType.Application.Json)
                     }
 
                     get("/api/channels/{id}/posts") {
@@ -1626,6 +1627,7 @@ class ServerService : Service() {
                             put("source_type",sourceType); put("source_id",sourceId); put("saved_at",System.currentTimeMillis())
                         }
                         val id = database.writableDatabase.insert("saved_messages",null,values)
+                        if(id<=0L){call.respondText("""{"error":"ذخیره پیام ناموفق بود"}""",ContentType.Application.Json,HttpStatusCode.InternalServerError);return@post}
                         call.respondText(JSONObject().put("saved",true).put("id",id).toString(),ContentType.Application.Json)
                     }
 
@@ -2019,9 +2021,13 @@ class ServerService : Service() {
                         val exists = database.readableDatabase.rawQuery("SELECT 1 FROM users WHERE username=? AND banned=0", arrayOf(recipient)).use { it.moveToFirst() }
                         if (!exists) { call.respondText("""{"error":"Recipient not found"}""", ContentType.Application.Json, HttpStatusCode.NotFound); return@post }
                         val values = android.content.ContentValues().apply { put("sender", user); put("recipient", recipient); put("body", body); put("created_at", System.currentTimeMillis()); if (replyToId != null) put("reply_to_id", replyToId) }
-                        database.writableDatabase.insert("messages", null, values)
+                        val messageId = database.writableDatabase.insert("messages", null, values)
+                        if (messageId <= 0L) {
+                            call.respondText("""{"error":"ذخیره پیام خصوصی ناموفق بود"}""", ContentType.Application.Json, HttpStatusCode.InternalServerError)
+                            return@post
+                        }
                         notifyLive(recipient, "message")
-                        call.respondText("""{"sent":true}""", ContentType.Application.Json)
+                        call.respondText(JSONObject().put("sent",true).put("messageId",messageId).toString(), ContentType.Application.Json)
                     }
 
                     post("/api/messages/read") {
