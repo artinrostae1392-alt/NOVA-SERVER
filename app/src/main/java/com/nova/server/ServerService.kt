@@ -30,7 +30,7 @@ import android.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.SecretKeyFactory
 
-private class NovaDatabase(private val service: Service) : SQLiteOpenHelper(service, "nova.db", null, 27) {
+private class NovaDatabase(private val service: Service) : SQLiteOpenHelper(service, "nova.db", null, 28) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE users (username TEXT PRIMARY KEY, salt TEXT NOT NULL, password_hash TEXT NOT NULL, is_owner INTEGER NOT NULL DEFAULT 0, banned INTEGER NOT NULL DEFAULT 0, tags TEXT NOT NULL DEFAULT '', tag_colors TEXT NOT NULL DEFAULT '{}', owner_color TEXT NOT NULL DEFAULT '#5546A8', display_name TEXT NOT NULL DEFAULT '', phone_number TEXT NOT NULL DEFAULT '', verified INTEGER NOT NULL DEFAULT 0, bio TEXT NOT NULL DEFAULT '', muted INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, recipient TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL, reply_to_id INTEGER)")
@@ -67,6 +67,8 @@ private class NovaDatabase(private val service: Service) : SQLiteOpenHelper(serv
         db.execSQL("CREATE TABLE message_reactions (message_type TEXT NOT NULL, chat_id TEXT NOT NULL, message_id INTEGER NOT NULL, username TEXT NOT NULL, emoji TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(message_type,chat_id,message_id,username))")
         db.execSQL("CREATE TABLE pinned_messages (message_type TEXT NOT NULL, chat_id TEXT NOT NULL, message_id INTEGER NOT NULL, pinned_by TEXT NOT NULL, pinned_at INTEGER NOT NULL, PRIMARY KEY(message_type,chat_id))")
         db.execSQL("CREATE TABLE channel_post_views (post_id INTEGER NOT NULL, username TEXT NOT NULL, viewed_at INTEGER NOT NULL, PRIMARY KEY(post_id,username))")
+        db.execSQL("CREATE TABLE media_views (media_id INTEGER NOT NULL, username TEXT NOT NULL, viewed_at INTEGER NOT NULL, PRIMARY KEY(media_id,username))")
+        db.execSQL("CREATE TABLE media_downloads (id INTEGER PRIMARY KEY AUTOINCREMENT, media_id INTEGER NOT NULL, username TEXT NOT NULL, downloaded_at INTEGER NOT NULL)")
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 21) {
@@ -103,6 +105,10 @@ private class NovaDatabase(private val service: Service) : SQLiteOpenHelper(serv
         }
         if (oldVersion < 27) {
             db.execSQL("CREATE TABLE IF NOT EXISTS channel_post_views (post_id INTEGER NOT NULL, username TEXT NOT NULL, viewed_at INTEGER NOT NULL, PRIMARY KEY(post_id,username))")
+        }
+        if (oldVersion < 28) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS media_views (media_id INTEGER NOT NULL, username TEXT NOT NULL, viewed_at INTEGER NOT NULL, PRIMARY KEY(media_id,username))")
+            db.execSQL("CREATE TABLE IF NOT EXISTS media_downloads (id INTEGER PRIMARY KEY AUTOINCREMENT, media_id INTEGER NOT NULL, username TEXT NOT NULL, downloaded_at INTEGER NOT NULL)")
         }
         if (oldVersion < 20) {
             db.execSQL("ALTER TABLE messages ADD COLUMN reply_to_id INTEGER")
@@ -678,6 +684,50 @@ class ServerService : Service() {
                         call.respondText(JSONObject().put("uploaded",true).put("mediaId",mediaId).put("name",name).put("size",bytes.size).toString(),ContentType.Application.Json)
                     }
 
+                    post("/api/media/{id}/view") {
+                        val user = authenticated(call)
+                        if (user == null) { call.respondText("""{"error":"Authentication required"}""",ContentType.Application.Json,HttpStatusCode.Unauthorized); return@post }
+                        val id = call.parameters["id"]?.toLongOrNull()
+                        if (id == null) { call.respondText("""{"error":"Invalid media id"}""",ContentType.Application.Json,HttpStatusCode.BadRequest); return@post }
+                        val row = database.readableDatabase.rawQuery("SELECT sender,target_type,target_id,recipient FROM media_files WHERE id=?",arrayOf(id.toString()))
+                        var allowed = false
+                        row.use { if (it.moveToFirst()) {
+                            val sender=it.getString(0); val type=it.getString(1); val target=it.getString(2); val recipient=it.getString(3)
+                            allowed = sender==user || when(type) {
+                                "direct" -> user==recipient
+                                "group","group_avatar" -> target.toLongOrNull()?.let { gid -> isGroupMember(gid,user) } == true
+                                "channel","discussion","channel_avatar" -> target.toLongOrNull()?.let { cid -> isChannelMember(cid,user) } == true
+                                else -> false
+                            }
+                        } }
+                        if (!allowed) { call.respondText("""{"error":"Media not found or access denied"}""",ContentType.Application.Json,HttpStatusCode.NotFound); return@post }
+                        database.writableDatabase.execSQL("INSERT OR IGNORE INTO media_views(media_id,username,viewed_at) VALUES(?,?,?)",arrayOf(id,user,System.currentTimeMillis()))
+                        call.respondText(JSONObject().put("viewed",true).toString(),ContentType.Application.Json)
+                    }
+
+                    get("/api/media/{id}/stats") {
+                        val user = authenticated(call)
+                        if (user == null) { call.respondText("""{"error":"Authentication required"}""",ContentType.Application.Json,HttpStatusCode.Unauthorized); return@get }
+                        val id = call.parameters["id"]?.toLongOrNull()
+                        if (id == null) { call.respondText("""{"error":"Invalid media id"}""",ContentType.Application.Json,HttpStatusCode.BadRequest); return@get }
+                        val row = database.readableDatabase.rawQuery("SELECT sender,target_type,target_id,recipient,size FROM media_files WHERE id=?",arrayOf(id.toString()))
+                        var allowed = false; var size = 0L
+                        row.use { if (it.moveToFirst()) {
+                            val sender=it.getString(0); val type=it.getString(1); val target=it.getString(2); val recipient=it.getString(3); size=it.getLong(4)
+                            allowed = sender==user || when(type) {
+                                "direct" -> user==recipient
+                                "group","group_avatar" -> target.toLongOrNull()?.let { gid -> isGroupMember(gid,user) } == true
+                                "channel","discussion","channel_avatar" -> target.toLongOrNull()?.let { cid -> isChannelMember(cid,user) } == true
+                                else -> false
+                            }
+                        } }
+                        if (!allowed) { call.respondText("""{"error":"Media not found or access denied"}""",ContentType.Application.Json,HttpStatusCode.NotFound); return@get }
+                        val db=database.readableDatabase
+                        val views=db.rawQuery("SELECT COUNT(*) FROM media_views WHERE media_id=?",arrayOf(id.toString())).use { if(it.moveToFirst()) it.getInt(0) else 0 }
+                        val downloads=db.rawQuery("SELECT COUNT(*) FROM media_downloads WHERE media_id=?",arrayOf(id.toString())).use { if(it.moveToFirst()) it.getInt(0) else 0 }
+                        call.respondText(JSONObject().put("mediaId",id).put("views",views).put("downloads",downloads).put("size",size).toString(),ContentType.Application.Json)
+                    }
+
                     get("/api/media/{id}") {
                         val user = authenticated(call)
                         if (user == null) { call.respondText("""{"error":"Authentication required"}""",ContentType.Application.Json,HttpStatusCode.Unauthorized); return@get }
@@ -699,7 +749,11 @@ class ServerService : Service() {
                         } }
                         val file=File(path)
                         if(!allowed || !file.exists()) call.respondText("""{"error":"Media not found or access denied"}""",ContentType.Application.Json,HttpStatusCode.NotFound)
-                        else { call.response.header(HttpHeaders.ContentDisposition,"inline; filename=\"$name\""); call.respondBytes(file.readBytes(),ContentType.parse(mime)) }
+                        else {
+                            database.writableDatabase.execSQL("INSERT INTO media_downloads(media_id,username,downloaded_at) VALUES(?,?,?)", arrayOf(id,user,System.currentTimeMillis()))
+                            call.response.header(HttpHeaders.ContentDisposition,"inline; filename=\"$name\"")
+                            call.respondBytes(file.readBytes(),ContentType.parse(mime))
+                        }
                     }
 
                     post("/admin/owner/login") {
@@ -1390,7 +1444,11 @@ class ServerService : Service() {
                         val result=JSONArray()
                         val rows=db.rawQuery("SELECT p.id,p.body,COUNT(v.username) FROM channel_posts p LEFT JOIN channel_post_views v ON v.post_id=p.id WHERE p.channel_id=? GROUP BY p.id ORDER BY p.id DESC LIMIT 20",arrayOf(id.toString()))
                         rows.use{while(it.moveToNext())result.put(JSONObject().put("messageId",it.getLong(0)).put("preview",it.getString(1).take(90)).put("views",it.getInt(2)))}
-                        call.respondText(JSONObject().put("members",members).put("posts",posts).put("totalViews",views).put("topPosts",result).toString(),ContentType.Application.Json)
+                        call.respondText(JSONObject().put("members",members).put("posts",posts).put("totalViews",views)
+                            .put("mediaFiles",db.rawQuery("SELECT COUNT(*) FROM media_files WHERE target_type='channel' AND target_id=?",arrayOf(id.toString())).use{if(it.moveToFirst())it.getInt(0) else 0})
+                            .put("mediaViews",db.rawQuery("SELECT COUNT(*) FROM media_views v JOIN media_files f ON f.id=v.media_id WHERE f.target_type='channel' AND f.target_id=?",arrayOf(id.toString())).use{if(it.moveToFirst())it.getInt(0) else 0})
+                            .put("mediaDownloads",db.rawQuery("SELECT COUNT(*) FROM media_downloads d JOIN media_files f ON f.id=d.media_id WHERE f.target_type='channel' AND f.target_id=?",arrayOf(id.toString())).use{if(it.moveToFirst())it.getInt(0) else 0})
+                            .put("topPosts",result).toString(),ContentType.Application.Json)
                     }
 
                     get("/api/channels/{id}/settings") {
