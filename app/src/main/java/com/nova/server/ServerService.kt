@@ -1992,8 +1992,8 @@ class ServerService : Service() {
                         val row=database.readableDatabase.rawQuery("SELECT message_id,pinned_by FROM pinned_messages WHERE message_type=? AND chat_id=?",arrayOf(type,chatId))
                         var pinnedBy="";row.use{if(it.moveToFirst())pinnedBy=it.getString(1)}
                         if(pinnedBy.isBlank()){call.respondText("""{"error":"No pinned message"}""",ContentType.Application.Json,HttpStatusCode.NotFound);return@delete}
-                        val allowed=if(type=="direct")true else if(type=="group")database.readableDatabase.rawQuery("SELECT 1 FROM chat_groups WHERE id=? AND owner=?",arrayOf(chatId,user)).use{it.moveToFirst()} else database.readableDatabase.rawQuery("SELECT 1 FROM channels WHERE id=? AND owner=?",arrayOf(chatId,user)).use{it.moveToFirst()}
-                        if(!allowed){call.respondText("""{"error":"Only the owner can unpin this message"}""",ContentType.Application.Json,HttpStatusCode.Forbidden);return@delete}
+                        val allowed=if(type=="direct")database.readableDatabase.rawQuery("SELECT 1 FROM messages WHERE (sender=? AND recipient=?) OR (sender=? AND recipient=?) LIMIT 1",arrayOf(user,chatId,chatId,user)).use{it.moveToFirst()} else if(type=="group")database.readableDatabase.rawQuery("SELECT 1 FROM chat_groups WHERE id=? AND owner=?",arrayOf(chatId,user)).use{it.moveToFirst()} else database.readableDatabase.rawQuery("SELECT 1 FROM channels WHERE id=? AND owner=?",arrayOf(chatId,user)).use{it.moveToFirst()}
+                        if(!allowed){call.respondText("""{"error":"Only chat participants or owners can unpin this message"}""",ContentType.Application.Json,HttpStatusCode.Forbidden);return@delete}
                         database.writableDatabase.delete("pinned_messages","message_type=? AND chat_id=?",arrayOf(type,chatId))
                         call.respondText("""{"pinned":false}""",ContentType.Application.Json)
                     }
@@ -2002,6 +2002,8 @@ class ServerService : Service() {
                         val user=authenticated(call)
                         if(user==null){call.respondText("""{"error":"Authentication required"}""",ContentType.Application.Json,HttpStatusCode.Unauthorized);return@get}
                         val type=call.request.queryParameters["type"].orEmpty();val chatId=call.request.queryParameters["chatId"].orEmpty()
+                        val allowed=when(type){"direct"->database.readableDatabase.rawQuery("SELECT 1 FROM messages WHERE (sender=? AND recipient=?) OR (sender=? AND recipient=?) LIMIT 1",arrayOf(user,chatId,chatId,user)).use{it.moveToFirst()};"group"->chatId.toLongOrNull()?.let{isGroupMember(it,user)}?:false;"channel"->chatId.toLongOrNull()?.let{isChannelMember(it,user)}?:false;else->false}
+                        if(!allowed){call.respondText("""{"error":"Chat access denied"}""",ContentType.Application.Json,HttpStatusCode.Forbidden);return@get}
                         val row=database.readableDatabase.rawQuery("SELECT p.message_id,p.pinned_by FROM pinned_messages p WHERE p.message_type=? AND p.chat_id=?",arrayOf(type,chatId))
                         val result=JSONObject().put("pinned",false)
                         row.use{if(it.moveToFirst())result.put("pinned",true).put("messageId",it.getLong(0)).put("pinnedBy",it.getString(1))}
