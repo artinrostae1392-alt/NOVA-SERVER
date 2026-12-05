@@ -705,6 +705,28 @@ class ServerService : Service() {
                         call.respondText(JSONObject().put("viewed",true).toString(),ContentType.Application.Json)
                     }
 
+                    post("/api/media/{id}/download") {
+                        val user = authenticated(call)
+                        if (user == null) { call.respondText("""{"error":"Authentication required"}""",ContentType.Application.Json,HttpStatusCode.Unauthorized); return@post }
+                        val id = call.parameters["id"]?.toLongOrNull()
+                        if (id == null) { call.respondText("""{"error":"Invalid media id"}""",ContentType.Application.Json,HttpStatusCode.BadRequest); return@post }
+                        val row = database.readableDatabase.rawQuery("SELECT sender,target_type,target_id,recipient,path FROM media_files WHERE id=?",arrayOf(id.toString()))
+                        var allowed = false; var exists = false
+                        row.use { if (it.moveToFirst()) {
+                            exists = File(it.getString(4)).exists()
+                            val sender=it.getString(0); val type=it.getString(1); val target=it.getString(2); val recipient=it.getString(3)
+                            allowed = sender==user || when(type) {
+                                "direct" -> user==recipient
+                                "group","group_avatar" -> target.toLongOrNull()?.let { gid -> isGroupMember(gid,user) } == true
+                                "channel","discussion","channel_avatar" -> target.toLongOrNull()?.let { cid -> isChannelMember(cid,user) } == true
+                                else -> false
+                            }
+                        } }
+                        if (!allowed || !exists) { call.respondText("""{"error":"Media not found or access denied"}""",ContentType.Application.Json,HttpStatusCode.NotFound); return@post }
+                        database.writableDatabase.execSQL("INSERT INTO media_downloads(media_id,username,downloaded_at) VALUES(?,?,?)",arrayOf(id,user,System.currentTimeMillis()))
+                        call.respondText(JSONObject().put("downloaded",true).toString(),ContentType.Application.Json)
+                    }
+
                     get("/api/media/{id}/stats") {
                         val user = authenticated(call)
                         if (user == null) { call.respondText("""{"error":"Authentication required"}""",ContentType.Application.Json,HttpStatusCode.Unauthorized); return@get }
@@ -750,7 +772,6 @@ class ServerService : Service() {
                         val file=File(path)
                         if(!allowed || !file.exists()) call.respondText("""{"error":"Media not found or access denied"}""",ContentType.Application.Json,HttpStatusCode.NotFound)
                         else {
-                            database.writableDatabase.execSQL("INSERT INTO media_downloads(media_id,username,downloaded_at) VALUES(?,?,?)", arrayOf(id,user,System.currentTimeMillis()))
                             call.response.header(HttpHeaders.ContentDisposition,"inline; filename=\"$name\"")
                             call.respondBytes(file.readBytes(),ContentType.parse(mime))
                         }
