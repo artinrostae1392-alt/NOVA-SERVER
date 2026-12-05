@@ -16,8 +16,8 @@ android {
         applicationId = "com.nova.server"
         minSdk = 26
         targetSdk = 35
-        versionCode = 21
-        versionName = "1.2.4"
+        versionCode = 22
+        versionName = "1.2.5"
     }
     signingConfigs {
         if (!releaseStoreFile.isNullOrBlank() &&
