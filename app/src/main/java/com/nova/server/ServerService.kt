@@ -557,7 +557,13 @@ class ServerService : Service() {
                                     "group" -> {
                                         val groupId=targetId.toLong()
                                         val m=android.content.ContentValues().apply { put("group_id",groupId); put("sender",user); put("body",marker); put("created_at",stamp) }
-                                        database.writableDatabase.insert("group_messages",null,m)
+                                        val messageId = database.writableDatabase.insert("group_messages",null,m)
+                                        if (messageId <= 0L) {
+                                            database.writableDatabase.delete("media_files","id=?",arrayOf(mediaId.toString()))
+                                            file.delete()
+                                            call.respondText("""{"error":"ثبت پیوست در گروه ناموفق بود"}""",ContentType.Application.Json,HttpStatusCode.InternalServerError)
+                                            return@post
+                                        }
                                         notifyGroupMembers(groupId,"group_message",user)
                                     }
                                     "channel" -> {
@@ -1414,9 +1420,13 @@ class ServerService : Service() {
                         if (replyToId != null && !database.readableDatabase.rawQuery("SELECT 1 FROM group_messages WHERE id=? AND group_id=?", arrayOf(replyToId.toString(),id.toString())).use { it.moveToFirst() }) { call.respondText("""{"error":"Reply target not found in this group"}""",ContentType.Application.Json,HttpStatusCode.BadRequest);return@post }
                         if (body.isBlank() || body.length>4000) { call.respondText("""{"error":"Message must be 1-4000 characters"}""", ContentType.Application.Json, HttpStatusCode.BadRequest); return@post }
                         val values = android.content.ContentValues().apply { put("group_id",id); put("sender",user); put("body",body); put("created_at",System.currentTimeMillis()); if (replyToId != null) put("reply_to_id",replyToId) }
-                        database.writableDatabase.insert("group_messages",null,values)
+                        val messageId = database.writableDatabase.insert("group_messages",null,values)
+                        if (messageId <= 0L) {
+                            call.respondText("""{"error":"ذخیره پیام گروه ناموفق بود"}""",ContentType.Application.Json,HttpStatusCode.InternalServerError)
+                            return@post
+                        }
                         notifyGroupMembers(id,"group_message",user)
-                        call.respondText("""{"sent":true}""",ContentType.Application.Json)
+                        call.respondText(JSONObject().put("sent",true).put("messageId",messageId).toString(),ContentType.Application.Json)
                     }
 
                     get("/api/groups/{id}/messages") {
@@ -2166,7 +2176,7 @@ class ServerService : Service() {
     }
 
     private fun uploadLimits(): JSONObject {
-        val defaults = linkedMapOf("photo" to 10, "video" to 30, "audio" to 20, "voice" to 20, "file" to 10)
+        val defaults = linkedMapOf("photo" to 50, "video" to 500, "audio" to 100, "voice" to 50, "file" to 500)
         val cursor = database.readableDatabase.rawQuery("SELECT setting_key,setting_value FROM app_settings WHERE setting_key LIKE 'upload_limit_%'", null)
         cursor.use {
             while (it.moveToNext()) {
