@@ -30,7 +30,7 @@ import android.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.SecretKeyFactory
 
-private class NovaDatabase(private val service: Service) : SQLiteOpenHelper(service, "nova.db", null, 25) {
+private class NovaDatabase(private val service: Service) : SQLiteOpenHelper(service, "nova.db", null, 26) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE users (username TEXT PRIMARY KEY, salt TEXT NOT NULL, password_hash TEXT NOT NULL, is_owner INTEGER NOT NULL DEFAULT 0, banned INTEGER NOT NULL DEFAULT 0, tags TEXT NOT NULL DEFAULT '', tag_colors TEXT NOT NULL DEFAULT '{}', owner_color TEXT NOT NULL DEFAULT '#5546A8', display_name TEXT NOT NULL DEFAULT '', phone_number TEXT NOT NULL DEFAULT '', verified INTEGER NOT NULL DEFAULT 0, bio TEXT NOT NULL DEFAULT '', muted INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, recipient TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL, reply_to_id INTEGER)")
@@ -64,6 +64,8 @@ private class NovaDatabase(private val service: Service) : SQLiteOpenHelper(serv
         db.execSQL("CREATE TABLE message_reads (message_id INTEGER NOT NULL, reader TEXT NOT NULL, read_at INTEGER NOT NULL, PRIMARY KEY(message_id,reader))")
         db.execSQL("CREATE TABLE invite_links (token TEXT PRIMARY KEY, entity_type TEXT NOT NULL, entity_id INTEGER NOT NULL, created_by TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL DEFAULT 0, max_uses INTEGER NOT NULL DEFAULT 0, uses INTEGER NOT NULL DEFAULT 0, revoked INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE TABLE channel_settings (channel_id INTEGER PRIMARY KEY, visibility TEXT NOT NULL DEFAULT 'public', public_username TEXT NOT NULL DEFAULT '', pinned_post_id INTEGER NOT NULL DEFAULT 0)")
+        db.execSQL("CREATE TABLE message_reactions (message_type TEXT NOT NULL, chat_id TEXT NOT NULL, message_id INTEGER NOT NULL, username TEXT NOT NULL, emoji TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(message_type,chat_id,message_id,username))")
+        db.execSQL("CREATE TABLE pinned_messages (message_type TEXT NOT NULL, chat_id TEXT NOT NULL, message_id INTEGER NOT NULL, pinned_by TEXT NOT NULL, pinned_at INTEGER NOT NULL, PRIMARY KEY(message_type,chat_id))")
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 21) {
@@ -93,6 +95,10 @@ private class NovaDatabase(private val service: Service) : SQLiteOpenHelper(serv
         }
         if (oldVersion < 25) {
             db.execSQL("CREATE TABLE IF NOT EXISTS channel_settings (channel_id INTEGER PRIMARY KEY, visibility TEXT NOT NULL DEFAULT 'public', public_username TEXT NOT NULL DEFAULT '', pinned_post_id INTEGER NOT NULL DEFAULT 0)")
+        }
+        if (oldVersion < 26) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS message_reactions (message_type TEXT NOT NULL, chat_id TEXT NOT NULL, message_id INTEGER NOT NULL, username TEXT NOT NULL, emoji TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(message_type,chat_id,message_id,username))")
+            db.execSQL("CREATE TABLE IF NOT EXISTS pinned_messages (message_type TEXT NOT NULL, chat_id TEXT NOT NULL, message_id INTEGER NOT NULL, pinned_by TEXT NOT NULL, pinned_at INTEGER NOT NULL, PRIMARY KEY(message_type,chat_id))")
         }
         if (oldVersion < 20) {
             db.execSQL("ALTER TABLE messages ADD COLUMN reply_to_id INTEGER")
@@ -1921,6 +1927,100 @@ class ServerService : Service() {
                             notifyLive(other, "read_receipt")
                         }
                         call.respondText(JSONObject().put("markedRead",true).put("receiptsAllowed",allowed).toString(), ContentType.Application.Json)
+                    }
+
+                    post("/api/reactions") {
+                        val user=authenticated(call)
+                        if(user==null){call.respondText("""{"error":"Authentication required"}""",ContentType.Application.Json,HttpStatusCode.Unauthorized);return@post}
+                        val input=JSONObject(call.receiveText())
+                        val type=input.optString("type")
+                        val chatId=input.optString("chatId")
+                        val messageId=input.optLong("messageId")
+                        val emoji=input.optString("emoji")
+                        if(type !in setOf("direct","group","channel") || chatId.isBlank() || messageId<=0L || emoji !in setOf("❤️","👍","👎","🔥","🥰","👏","😁","😂","😮","😢","🎉")){call.respondText("""{"error":"Invalid reaction"}""",ContentType.Application.Json,HttpStatusCode.BadRequest);return@post}
+                        val db=database.writableDatabase
+                        val exists=when(type){
+                            "direct" -> db.rawQuery("SELECT 1 FROM messages WHERE id=? AND ((sender=? AND recipient=?) OR (sender=? AND recipient=?))",arrayOf(messageId.toString(),user,chatId,chatId,user)).use{it.moveToFirst()}
+                            "group" -> chatId.toLongOrNull()?.let{id->isGroupMember(id,user)&&db.rawQuery("SELECT 1 FROM group_messages WHERE id=? AND group_id=?",arrayOf(messageId.toString(),id.toString())).use{it.moveToFirst()}}?:false
+                            else -> chatId.toLongOrNull()?.let{id->isChannelMember(id,user)&&db.rawQuery("SELECT 1 FROM channel_posts WHERE id=? AND channel_id=?",arrayOf(messageId.toString(),id.toString())).use{it.moveToFirst()}}?:false
+                        }
+                        if(!exists){call.respondText("""{"error":"Message not found or access denied"}""",ContentType.Application.Json,HttpStatusCode.NotFound);return@post}
+                        val current=db.rawQuery("SELECT emoji FROM message_reactions WHERE message_type=? AND chat_id=? AND message_id=? AND username=?",arrayOf(type,chatId,messageId.toString(),user)).use{if(it.moveToFirst())it.getString(0) else ""}
+                        if(current==emoji) db.delete("message_reactions","message_type=? AND chat_id=? AND message_id=? AND username=?",arrayOf(type,chatId,messageId.toString(),user))
+                        else {
+                            val values=android.content.ContentValues().apply{put("message_type",type);put("chat_id",chatId);put("message_id",messageId);put("username",user);put("emoji",emoji);put("created_at",System.currentTimeMillis())}
+                            db.insertWithOnConflict("message_reactions",null,values,SQLiteDatabase.CONFLICT_REPLACE)
+                        }
+                        call.respondText(JSONObject().put("saved",true).put("removed",current==emoji).toString(),ContentType.Application.Json)
+                    }
+
+                    get("/api/reactions") {
+                        val user=authenticated(call)
+                        if(user==null){call.respondText("""{"error":"Authentication required"}""",ContentType.Application.Json,HttpStatusCode.Unauthorized);return@get}
+                        val type=call.request.queryParameters["type"].orEmpty()
+                        val chatId=call.request.queryParameters["chatId"].orEmpty()
+                        if(type !in setOf("direct","group","channel") || chatId.isBlank()){call.respondText("""{"error":"Invalid chat"}""",ContentType.Application.Json,HttpStatusCode.BadRequest);return@get}
+                        val allowed=when(type){"direct"->database.readableDatabase.rawQuery("SELECT 1 FROM messages WHERE (sender=? AND recipient=?) OR (sender=? AND recipient=?) LIMIT 1",arrayOf(user,chatId,chatId,user)).use{it.moveToFirst()} ;"group"->chatId.toLongOrNull()?.let{isGroupMember(it,user)}?:false;else->chatId.toLongOrNull()?.let{isChannelMember(it,user)}?:false}
+                        if(!allowed){call.respondText("""{"error":"Chat access denied"}""",ContentType.Application.Json,HttpStatusCode.Forbidden);return@get}
+                        val rows=database.readableDatabase.rawQuery("SELECT message_id,emoji,COUNT(*),SUM(CASE WHEN username=? THEN 1 ELSE 0 END) FROM message_reactions WHERE message_type=? AND chat_id=? GROUP BY message_id,emoji ORDER BY message_id",arrayOf(user,type,chatId))
+                        val result=JSONObject()
+                        rows.use{while(it.moveToNext()){val key=it.getLong(0).toString();val list=result.optJSONArray(key)?:JSONArray().also{a->result.put(key,a)};list.put(JSONObject().put("emoji",it.getString(1)).put("count",it.getInt(2)).put("mine",it.getInt(3)>0))}}
+                        call.respondText(result.toString(),ContentType.Application.Json)
+                    }
+
+                    post("/api/pins") {
+                        val user=authenticated(call)
+                        if(user==null){call.respondText("""{"error":"Authentication required"}""",ContentType.Application.Json,HttpStatusCode.Unauthorized);return@post}
+                        val input=JSONObject(call.receiveText());val type=input.optString("type");val chatId=input.optString("chatId");val messageId=input.optLong("messageId")
+                        if(type !in setOf("direct","group","channel") || chatId.isBlank() || messageId<=0L){call.respondText("""{"error":"Invalid pin request"}""",ContentType.Application.Json,HttpStatusCode.BadRequest);return@post}
+                        val db=database.writableDatabase
+                        val canPin=when(type){
+                            "direct"->db.rawQuery("SELECT 1 FROM messages WHERE id=? AND ((sender=? AND recipient=?) OR (sender=? AND recipient=?))",arrayOf(messageId.toString(),user,chatId,chatId,user)).use{it.moveToFirst()}
+                            "group"->chatId.toLongOrNull()?.let{id->db.rawQuery("SELECT 1 FROM chat_groups WHERE id=? AND owner=?",arrayOf(id.toString(),user)).use{it.moveToFirst()}&&db.rawQuery("SELECT 1 FROM group_messages WHERE id=? AND group_id=?",arrayOf(messageId.toString(),id.toString())).use{it.moveToFirst()}}?:false
+                            else->chatId.toLongOrNull()?.let{id->db.rawQuery("SELECT 1 FROM channels WHERE id=? AND owner=?",arrayOf(id.toString(),user)).use{it.moveToFirst()}&&db.rawQuery("SELECT 1 FROM channel_posts WHERE id=? AND channel_id=?",arrayOf(messageId.toString(),id.toString())).use{it.moveToFirst()}}?:false
+                        }
+                        if(!canPin){call.respondText("""{"error":"Only chat participants or owners can pin this message"}""",ContentType.Application.Json,HttpStatusCode.Forbidden);return@post}
+                        val values=android.content.ContentValues().apply{put("message_type",type);put("chat_id",chatId);put("message_id",messageId);put("pinned_by",user);put("pinned_at",System.currentTimeMillis())}
+                        db.insertWithOnConflict("pinned_messages",null,values,SQLiteDatabase.CONFLICT_REPLACE)
+                        call.respondText("""{"pinned":true}""",ContentType.Application.Json)
+                    }
+
+                    delete("/api/pins") {
+                        val user=authenticated(call)
+                        if(user==null){call.respondText("""{"error":"Authentication required"}""",ContentType.Application.Json,HttpStatusCode.Unauthorized);return@delete}
+                        val type=call.request.queryParameters["type"].orEmpty();val chatId=call.request.queryParameters["chatId"].orEmpty()
+                        val row=database.readableDatabase.rawQuery("SELECT message_id,pinned_by FROM pinned_messages WHERE message_type=? AND chat_id=?",arrayOf(type,chatId))
+                        var pinnedBy="";row.use{if(it.moveToFirst())pinnedBy=it.getString(1)}
+                        if(pinnedBy.isBlank()){call.respondText("""{"error":"No pinned message"}""",ContentType.Application.Json,HttpStatusCode.NotFound);return@delete}
+                        val allowed=if(type=="direct")true else if(type=="group")database.readableDatabase.rawQuery("SELECT 1 FROM chat_groups WHERE id=? AND owner=?",arrayOf(chatId,user)).use{it.moveToFirst()} else database.readableDatabase.rawQuery("SELECT 1 FROM channels WHERE id=? AND owner=?",arrayOf(chatId,user)).use{it.moveToFirst()}
+                        if(!allowed){call.respondText("""{"error":"Only the owner can unpin this message"}""",ContentType.Application.Json,HttpStatusCode.Forbidden);return@delete}
+                        database.writableDatabase.delete("pinned_messages","message_type=? AND chat_id=?",arrayOf(type,chatId))
+                        call.respondText("""{"pinned":false}""",ContentType.Application.Json)
+                    }
+
+                    get("/api/pins") {
+                        val user=authenticated(call)
+                        if(user==null){call.respondText("""{"error":"Authentication required"}""",ContentType.Application.Json,HttpStatusCode.Unauthorized);return@get}
+                        val type=call.request.queryParameters["type"].orEmpty();val chatId=call.request.queryParameters["chatId"].orEmpty()
+                        val row=database.readableDatabase.rawQuery("SELECT p.message_id,p.pinned_by FROM pinned_messages p WHERE p.message_type=? AND p.chat_id=?",arrayOf(type,chatId))
+                        val result=JSONObject().put("pinned",false)
+                        row.use{if(it.moveToFirst())result.put("pinned",true).put("messageId",it.getLong(0)).put("pinnedBy",it.getString(1))}
+                        call.respondText(result.toString(),ContentType.Application.Json)
+                    }
+
+                    put("/api/message-edit") {
+                        val user=authenticated(call)
+                        if(user==null){call.respondText("""{"error":"Authentication required"}""",ContentType.Application.Json,HttpStatusCode.Unauthorized);return@put}
+                        val input=JSONObject(call.receiveText());val type=input.optString("type");val chatId=input.optString("chatId");val messageId=input.optLong("messageId");val body=input.optString("text").trim()
+                        if(type !in setOf("direct","group","channel") || chatId.isBlank() || messageId<=0L || body.isBlank() || body.length>4000){call.respondText("""{"error":"Invalid message edit"}""",ContentType.Application.Json,HttpStatusCode.BadRequest);return@put}
+                        val db=database.writableDatabase
+                        val changed=when(type){
+                            "direct"->db.update("messages",android.content.ContentValues().apply{put("body",body)},"id=? AND sender=? AND ((sender=? AND recipient=?) OR (sender=? AND recipient=?))",arrayOf(messageId.toString(),user,user,chatId,chatId,user))
+                            "group"->db.update("group_messages",android.content.ContentValues().apply{put("body",body)},"id=? AND sender=? AND group_id=?",arrayOf(messageId.toString(),user,chatId))
+                            else->db.update("channel_posts",android.content.ContentValues().apply{put("body",body)},"id=? AND sender=? AND channel_id=?",arrayOf(messageId.toString(),user,chatId))
+                        }
+                        if(changed<=0){call.respondText("""{"error":"Message not found or you cannot edit it"}""",ContentType.Application.Json,HttpStatusCode.Forbidden);return@put}
+                        call.respondText("""{"edited":true}""",ContentType.Application.Json)
                     }
 
                     get("/api/messages") {
