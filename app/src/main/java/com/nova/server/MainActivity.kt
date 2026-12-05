@@ -136,7 +136,7 @@ private fun ServerRoot() {
     var reports by remember { mutableStateOf(listOf<String>()) }
     var stats by remember { mutableStateOf(JSONObject()) }
     var featureFlags by remember { mutableStateOf(JSONObject().put("text_messages",true).put("photo_sharing",true).put("file_sharing",true).put("voice_messages",true).put("audio_calls",true).put("video_calls",true).put("groups",true).put("channels",true)) }
-    var uploadLimits by remember { mutableStateOf(JSONObject().put("photo",10).put("video",30).put("audio",20).put("voice",20).put("file",10)) }
+    var uploadLimits by remember { mutableStateOf(JSONObject().put("photo",50).put("video",500).put("audio",100).put("voice",50).put("file",500)) }
     var photoLimit by remember { mutableStateOf("10") }
     var videoLimit by remember { mutableStateOf("30") }
     var audioLimit by remember { mutableStateOf("20") }
@@ -225,11 +225,11 @@ private fun ServerRoot() {
             try {
                 featureFlags = JSONObject(serverRequest("/admin/features", token = auth))
                 uploadLimits = JSONObject(serverRequest("/admin/upload-limits", token = auth))
-                photoLimit = uploadLimits.optInt("photo",10).toString()
-                videoLimit = uploadLimits.optInt("video",30).toString()
-                audioLimit = uploadLimits.optInt("audio",20).toString()
-                voiceLimit = uploadLimits.optInt("voice",20).toString()
-                fileLimit = uploadLimits.optInt("file",10).toString()
+                photoLimit = uploadLimits.optInt("photo",50).toString()
+                videoLimit = uploadLimits.optInt("video",500).toString()
+                audioLimit = uploadLimits.optInt("audio",100).toString()
+                voiceLimit = uploadLimits.optInt("voice",50).toString()
+                fileLimit = uploadLimits.optInt("file",500).toString()
             } catch (e: Exception) { notice = e.message ?: "دریافت تنظیمات قابلیت‌ها ناموفق بود" }
         }
     }
