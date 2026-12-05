@@ -1250,12 +1250,12 @@ class ServerService : Service() {
                             var revoked = true
                             row.use { if (it.moveToFirst()) { type=it.getString(0); entityId=it.getLong(1); expiresAt=it.getLong(2); maxUses=it.getInt(3); uses=it.getInt(4); revoked=it.getInt(5)==1 } }
                             if (type.isBlank() || revoked || (expiresAt > 0L && expiresAt <= System.currentTimeMillis()) || (maxUses > 0 && uses >= maxUses)) {
-                                call.respondText("""{"error":"Invite link is invalid, expired, revoked, or already used"}""", ContentType.Application.Json, HttpStatusCode.GONE)
+                                call.respondText("""{"error":"Invite link is invalid, expired, revoked, or already used"}""", ContentType.Application.Json, HttpStatusCode(410, "Gone"))
                                 return@post
                             }
                             val exists = if (type == "group") db.rawQuery("SELECT 1 FROM chat_groups WHERE id=?", arrayOf(entityId.toString())).use { it.moveToFirst() }
                                 else db.rawQuery("SELECT 1 FROM channels WHERE id=?", arrayOf(entityId.toString())).use { it.moveToFirst() }
-                            if (!exists) { call.respondText("""{"error":"The invited chat no longer exists"}""", ContentType.Application.Json, HttpStatusCode.NOT_FOUND); return@post }
+                            if (!exists) { call.respondText("""{"error":"The invited chat no longer exists"}""", ContentType.Application.Json, HttpStatusCode(404, "Not Found")); return@post }
                             val values = android.content.ContentValues().apply {
                                 if (type == "group") { put("group_id", entityId); put("username", user); put("role", "member"); put("joined_at", System.currentTimeMillis()) }
                                 else { put("channel_id", entityId); put("username", user); put("joined_at", System.currentTimeMillis()) }
