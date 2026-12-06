@@ -13,6 +13,7 @@ import io.ktor.server.application.*
 import io.ktor.server.engine.*
 import io.ktor.server.cio.*
 import io.ktor.server.request.*
+import io.ktor.http.content.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import io.ktor.server.websocket.*
@@ -410,6 +411,88 @@ class ServerService : Service() {
                         val file = File(path)
                         if (path.isBlank() || !file.exists()) call.respondText("""{"error":"No release uploaded"}""", ContentType.Application.Json, HttpStatusCode.NotFound)
                         else { call.response.header(HttpHeaders.ContentDisposition, "attachment; filename=nova-update.apk"); call.respondFile(file) }
+                    }
+
+                    post("/admin/app-update-file") {
+                        if (!requireOwner(call)) return@post
+                        val versionCode = call.request.queryParameters["versionCode"]?.toIntOrNull() ?: 0
+                        val versionName = call.request.queryParameters["versionName"].orEmpty().trim().take(24)
+                        val notes = call.request.queryParameters["notes"].orEmpty().trim().take(1000)
+                        if (versionCode < 2 || versionName.isBlank()) {
+                            call.respondText("""{"error":"کد نسخه و نام نسخه معتبر نیست"}""", ContentType.Application.Json, HttpStatusCode.BadRequest)
+                            return@post
+                        }
+                        val latestCode = database.readableDatabase.rawQuery("SELECT MAX(version_code) FROM app_releases", null).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+                        if (versionCode <= latestCode) {
+                            call.respondText("""{"error":"کد نسخه باید از نسخه منتشرشده فعلی بیشتر باشد"}""", ContentType.Application.Json, HttpStatusCode.Conflict)
+                            return@post
+                        }
+                        val folder = File(filesDir, "releases").apply { mkdirs() }
+                        val candidate = File(folder, "nova-" + versionCode + "-" + UUID.randomUUID() + "-check.apk")
+                        try {
+                            var received = 0L
+                            var fileFound = false
+                            call.receiveMultipart().forEachPart { part ->
+                                try {
+                                    if (part is PartData.FileItem && part.name == "apk") {
+                                        if (fileFound) throw IllegalArgumentException("فقط یک فایل APK ارسال کن")
+                                        fileFound = true
+                                        part.streamProvider().use { input ->
+                                            candidate.outputStream().buffered().use { output ->
+                                                val buffer = ByteArray(64 * 1024)
+                                                while (true) {
+                                                    val count = input.read(buffer)
+                                                    if (count < 0) break
+                                                    received += count
+                                                    if (received > 80L * 1024L * 1024L) throw IllegalArgumentException("حجم APK بیشتر از ۸۰ مگابایت است")
+                                                    output.write(buffer, 0, count)
+                                                }
+                                            }
+                                        }
+                                    }
+                                } finally { part.dispose() }
+                            }
+                            if (!fileFound || received < 1000L || !candidate.isFile) {
+                                call.respondText("""{"error":"فایل APK دریافت نشد یا ناقص است"}""", ContentType.Application.Json, HttpStatusCode.BadRequest)
+                                return@post
+                            }
+                            val signature = ByteArray(2)
+                            candidate.inputStream().use { if (it.read(signature) != 2) throw IllegalArgumentException("فایل APK نامعتبر است") }
+                            if (signature[0] != 0x50.toByte() || signature[1] != 0x4b.toByte()) {
+                                call.respondText("""{"error":"فایل انتخاب‌شده APK معتبر نیست"}""", ContentType.Application.Json, HttpStatusCode.BadRequest)
+                                return@post
+                            }
+                            @Suppress("DEPRECATION")
+                            val archive = packageManager.getPackageArchiveInfo(candidate.absolutePath, 0)
+                            if (archive == null || archive.packageName != "com.nova.messenger" || archive.versionCode != versionCode) {
+                                call.respondText("""{"error":"نام بسته یا کد نسخه APK با NOVA Messenger مطابقت ندارد"}""", ContentType.Application.Json, HttpStatusCode.BadRequest)
+                                return@post
+                            }
+                            val apk = File(folder, "nova-" + versionCode + ".apk")
+                            if (apk.exists()) {
+                                call.respondText("""{"error":"این کد نسخه قبلاً استفاده شده است"}""", ContentType.Application.Json, HttpStatusCode.Conflict)
+                                return@post
+                            }
+                            if (!candidate.renameTo(apk)) throw IllegalStateException("ذخیره فایل APK ناموفق بود")
+                            val values = android.content.ContentValues().apply {
+                                put("version_code", versionCode)
+                                put("version_name", versionName)
+                                put("notes", notes)
+                                put("apk_path", apk.absolutePath)
+                                put("created_at", System.currentTimeMillis())
+                            }
+                            val inserted = database.writableDatabase.insert("app_releases", null, values)
+                            if (inserted == -1L) {
+                                apk.delete()
+                                throw IllegalStateException("ثبت نسخه در پایگاه داده ناموفق بود")
+                            }
+                            call.respondText(JSONObject().put("uploaded", true).put("versionCode", versionCode)
+                                .put("versionName", versionName).put("sha256", sha256(apk)).toString(), ContentType.Application.Json)
+                        } catch (e: IllegalArgumentException) {
+                            call.respondText(JSONObject().put("error", e.message ?: "فایل APK نامعتبر است").toString(), ContentType.Application.Json, HttpStatusCode.BadRequest)
+                        } finally {
+                            if (candidate.exists()) candidate.delete()
+                        }
                     }
 
                     post("/admin/app-update") {
