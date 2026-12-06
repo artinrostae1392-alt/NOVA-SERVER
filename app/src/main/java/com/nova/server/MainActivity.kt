@@ -130,6 +130,8 @@ private fun ServerRoot() {
     var notice by remember { mutableStateOf("برای شروع، سرور را روشن کن.") }
     var busy by remember { mutableStateOf(false) }
     var users by remember { mutableStateOf(listOf<JSONObject>()) }
+    var userSearch by remember { mutableStateOf("") }
+    var userFilter by remember { mutableStateOf("all") }
     var resetPasswordResult by remember { mutableStateOf("") }
     var resetPasswordUser by remember { mutableStateOf("") }
     var deleteUserTarget by remember { mutableStateOf("") }
@@ -315,6 +317,21 @@ private fun ServerRoot() {
                 }
             } catch (e: Exception) { notice = e.message ?: "دریافت گزارش‌ها ناموفق بود" }
         }
+    }
+
+    val visibleUsers = users.filter { user ->
+        val query = userSearch.trim().removePrefix("@").lowercase()
+        val matchesQuery = query.isBlank() ||
+            user.optString("username").lowercase().contains(query) ||
+            user.optString("displayName").lowercase().contains(query) ||
+            user.optString("phoneNumber").lowercase().contains(query)
+        val matchesFilter = when (userFilter) {
+            "online" -> user.optBoolean("online")
+            "banned" -> user.optBoolean("banned")
+            "muted" -> user.optBoolean("muted")
+            else -> true
+        }
+        matchesQuery && matchesFilter
     }
 
     MaterialTheme(colorScheme = lightColorScheme(primary = ServerTeal, background = ServerBg, surface = Color.White, onSurface = ServerInk, onBackground = ServerInk)) {
@@ -642,14 +659,30 @@ private fun ServerRoot() {
                                     Spacer(Modifier.width(12.dp))
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         Text("مدیریت کاربران", color = ServerInk, fontWeight = FontWeight.Bold, fontSize = 20.sp)
-                                        Text("${users.size} حساب ثبت‌شده در سرور", color = ServerMuted, fontSize = 11.sp)
+                                        Text("${visibleUsers.size} نتیجه از ${users.size} حساب", color = ServerMuted, fontSize = 11.sp)
                                     }
                                     IconButton(onClick = { refreshUsers() }) { Icon(Icons.Filled.Refresh, null, tint = ServerTeal) }
                                 }
                             }
                             if (token == null) Text("دسترسی محلی در حال آماده‌سازی است.", color = ServerMuted, fontSize = 12.sp)
+                            OutlinedTextField(
+                                value = userSearch,
+                                onValueChange = { userSearch = it },
+                                modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                                singleLine = true,
+                                shape = RoundedCornerShape(15.dp),
+                                placeholder = { Text("جست‌وجوی نام، نام کاربری یا شماره") },
+                                leadingIcon = { Icon(Icons.Filled.Search, null) },
+                                trailingIcon = { if (userSearch.isNotBlank()) IconButton(onClick = { userSearch = "" }) { Icon(Icons.Filled.Close, "پاک‌کردن جست‌وجو") } }
+                            )
+                            Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                FilterChip(selected = userFilter == "all", onClick = { userFilter = "all" }, label = { Text("همه") })
+                                FilterChip(selected = userFilter == "online", onClick = { userFilter = "online" }, label = { Text("آنلاین") })
+                                FilterChip(selected = userFilter == "banned", onClick = { userFilter = "banned" }, label = { Text("مسدود") })
+                                FilterChip(selected = userFilter == "muted", onClick = { userFilter = "muted" }, label = { Text("بی‌صدا") })
+                            }
                             LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(top = 12.dp, bottom = 12.dp)) {
-                                items(users) { user ->
+                                items(visibleUsers) { user ->
                                     Surface(color = Color.White, shape = RoundedCornerShape(15.dp)) {
                                         Column(Modifier.fillMaxWidth().padding(13.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                             Row(verticalAlignment = Alignment.CenterVertically) {
