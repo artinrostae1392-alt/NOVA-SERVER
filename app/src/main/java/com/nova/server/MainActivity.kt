@@ -5,7 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
-import android.util.Base64
+import android.content.Context
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -45,6 +45,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 
 private const val SERVER_API = "http://127.0.0.1:8787"
 internal object LocalAdminAccess { @Volatile var key: String = "" }
@@ -80,6 +81,47 @@ private suspend fun serverRequest(path: String, method: String = "GET", body: JS
         if (code !in 200..299) throw IllegalStateException(JSONObject(text).optString("error", "درخواست ناموفق بود"))
         text
     } finally { c.disconnect() }
+}
+
+private suspend fun uploadNovaRelease(context: Context, uri: android.net.Uri, versionCode: Int, versionName: String, notes: String): JSONObject = withContext(Dispatchers.IO) {
+    val boundary = "NOVA-" + System.currentTimeMillis() + "-" + java.util.UUID.randomUUID()
+    val query = "versionCode=" + versionCode +
+        "&versionName=" + URLEncoder.encode(versionName.trim(), "UTF-8") +
+        "&notes=" + URLEncoder.encode(notes.trim(), "UTF-8")
+    val connection = URL(SERVER_API + "/admin/app-update-file?" + query).openConnection() as HttpURLConnection
+    try {
+        connection.requestMethod = "POST"
+        connection.connectTimeout = 15000
+        connection.readTimeout = 120000
+        connection.doOutput = true
+        connection.setChunkedStreamingMode(64 * 1024)
+        connection.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary)
+        connection.setRequestProperty("X-NOVA-Local-Admin", LocalAdminAccess.key)
+        val output = connection.outputStream
+        output.write(("--" + boundary + "\r\n").toByteArray(Charsets.UTF_8))
+        output.write("Content-Disposition: form-data; name=\"apk\"; filename=\"nova-release.apk\"\r\n".toByteArray(Charsets.UTF_8))
+        output.write("Content-Type: application/vnd.android.package-archive\r\n\r\n".toByteArray(Charsets.UTF_8))
+        var total = 0L
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                total += count
+                if (total > 80L * 1024L * 1024L) throw IllegalArgumentException("حجم APK بیشتر از ۸۰ مگابایت است")
+                output.write(buffer, 0, count)
+            }
+        } ?: throw IllegalStateException("فایل انتخاب‌شده قابل خواندن نیست")
+        if (total < 1000L) throw IllegalArgumentException("فایل APK خالی یا ناقص است")
+        output.write(("\r\n--" + boundary + "--\r\n").toByteArray(Charsets.UTF_8))
+        output.flush()
+        output.close()
+        val code = connection.responseCode
+        val response = (if (code in 200..299) connection.inputStream else connection.errorStream)
+            ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: "{}"
+        if (code !in 200..299) throw IllegalStateException(JSONObject(response).optString("error", "انتشار نسخه ناموفق بود"))
+        JSONObject(response)
+    } finally { connection.disconnect() }
 }
 
 private fun readNovaNetworkAddresses(): List<Pair<String, String>> {
@@ -147,7 +189,7 @@ private fun ServerRoot() {
     var versionCode by remember { mutableStateOf("20") }
     var versionName by remember { mutableStateOf("1.2.1" ) }
     var releaseNotes by remember { mutableStateOf("بهبودها و رفع اشکال‌ها") }
-    var apkData by remember { mutableStateOf<String?>(null) }
+    var apkUri by remember { mutableStateOf<android.net.Uri?>(null) }
     var apkLabel by remember { mutableStateOf("انتخاب فایل APK") }
     val backupPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         if (uri != null) {
@@ -189,19 +231,19 @@ private fun ServerRoot() {
             }
         }
     }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             try {
-                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: byteArrayOf()
-                if (bytes.size < 1000 || bytes.size > 80 * 1024 * 1024) {
-                    notice = "حجم APK باید کمتر از ۸۰ مگابایت باشد"
-                    apkData = null
+                val size = context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
+                if (size in 0..999L || size > 80L * 1024L * 1024L) {
+                    notice = "حجم APK باید بین ۱ کیلوبایت تا ۸۰ مگابایت باشد"
+                    apkUri = null
                 } else {
-                    apkData = Base64.encodeToString(bytes, Base64.NO_WRAP)
-                    apkLabel = "فایل انتخاب شد · " + (bytes.size / 1024 / 1024) + " MB"
-                    notice = "فایل آماده انتشار است"
+                    apkUri = uri
+                    apkLabel = "فایل انتخاب شد · " + if (size > 0) (size / 1024 / 1024).toString() + " MB" else "حجم نامشخص"
+                    notice = "فایل آماده انتشار است؛ هنگام ارسال به‌صورت جریانی خوانده می‌شود"
                 }
-            } catch (e: Exception) { notice = e.message ?: "خواندن فایل ناموفق بود" }
+            } catch (e: Exception) { notice = e.message ?: "خواندن اطلاعات فایل ناموفق بود"; apkUri = null }
         }
     }
 
@@ -628,22 +670,26 @@ private fun ServerRoot() {
                                 item { OutlinedTextField(versionCode, { versionCode = it }, Modifier.fillMaxWidth(), label = { Text("کد نسخه") }, singleLine = true) }
                                 item { OutlinedTextField(versionName, { versionName = it }, Modifier.fillMaxWidth(), label = { Text("نام نسخه") }, singleLine = true) }
                                 item { OutlinedTextField(releaseNotes, { releaseNotes = it }, Modifier.fillMaxWidth(), label = { Text("توضیحات نسخه") }, minLines = 2) }
-                                item { OutlinedButton(onClick = { picker.launch("application/vnd.android.package-archive") }, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Filled.UploadFile, null); Spacer(Modifier.width(8.dp)); Text(apkLabel) } }
+                                item { OutlinedButton(onClick = { picker.launch(arrayOf("application/vnd.android.package-archive", "application/octet-stream")) }, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Filled.UploadFile, null); Spacer(Modifier.width(8.dp)); Text(apkLabel) } }
                                 item {
                                     Button(onClick = {
-                                        val data = apkData
-                                        if (data == null) { notice = "ابتدا فایل APK را انتخاب کن"; return@Button }
+                                        val selected = apkUri
+                                        val code = versionCode.toIntOrNull()
+                                        if (selected == null) { notice = "ابتدا فایل APK را انتخاب کن"; return@Button }
+                                        if (code == null || code < 2 || versionName.isBlank()) { notice = "کد نسخه و نام نسخه معتبر وارد کن"; return@Button }
                                         busy = true
                                         scope.launch {
                                             try {
-                                                serverRequest("/admin/app-update", "POST", JSONObject().put("versionCode", versionCode.toInt()).put("versionName", versionName).put("notes", releaseNotes).put("apkBase64", data), token)
-                                                notice = "نسخه جدید منتشر شد"
-                                                apkData = null
+                                                val result = uploadNovaRelease(context, selected, code, versionName, releaseNotes)
+                                                notice = "نسخه " + result.optString("versionName") + " منتشر شد"
+                                                apkUri = null
                                                 apkLabel = "انتخاب فایل APK"
                                             } catch (e: Exception) { notice = e.message ?: "انتشار ناموفق بود" }
                                             busy = false
                                         }
-                                    }, enabled = !busy && apkData != null && versionCode.toIntOrNull() != null, modifier = Modifier.fillMaxWidth()) { Text("انتشار برای کاربران") }
+                                    }, enabled = !busy && apkUri != null && versionCode.toIntOrNull() != null, modifier = Modifier.fillMaxWidth()) {
+                                        if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) else Text("انتشار برای کاربران")
+                                    }
                                 }
                                 item { Text("مدیریت محلی این دستگاه فعال است؛ ورود حساب کاربری لازم نیست.", color = ServerMuted, fontSize = 11.sp) }
                             }
