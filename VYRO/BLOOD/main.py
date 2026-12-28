@@ -18,22 +18,52 @@ import time
 import hashlib
 import mimetypes
 import zipfile
+import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 import requests
 
-try:
-    ROOT = Path(__file__).resolve().parent
-except NameError:
-    # Embedded Python runners may not define __file__.
-    ROOT = Path.cwd().resolve()
+def choose_data_directory():
+    """Choose a writable persistent directory; embedded hosts may expose / as read-only."""
+    candidates = []
+    try:
+        candidates.append(Path(__file__).resolve().parent / "BLOOD_DATA")
+    except NameError:
+        pass
+    try:
+        candidates.append(Path.home() / ".blood")
+    except Exception:
+        pass
+    try:
+        candidates.append(Path.cwd() / "BLOOD_DATA")
+    except Exception:
+        pass
+    candidates.append(Path(tempfile.gettempdir()) / "BLOOD_DATA")
+    for folder in candidates:
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            probe = folder / ".write_test"
+            probe.write_text("ok", encoding="utf-8")
+            probe.unlink()
+            return folder
+        except (OSError, PermissionError):
+            continue
+    # Last-resort in-memory operation is not possible for persistent state;
+    # use a temp directory and let the host report a clear error if it is unavailable.
+    return Path(tempfile.gettempdir())
+
+
+ROOT = choose_data_directory()
 CONFIG_PATH = ROOT / "config.json"
 STATE_PATH = ROOT / "state.json"
 LOG_PATH = ROOT / "blood.log"
-logging.basicConfig(filename=str(LOG_PATH), level=logging.INFO,
-                    format="%(asctime)s %(levelname)s %(message)s")
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(message)s",
+    handlers=[logging.FileHandler(str(LOG_PATH), encoding="utf-8"), logging.StreamHandler()]
+)
 LOG = logging.getLogger("BLOOD")
 SESSION = requests.Session()
 SESSION.headers.update({"User-Agent": "BLOOD-VYRO/2.0"})
