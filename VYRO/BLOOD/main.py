@@ -683,7 +683,7 @@ def handle_message(text):
     command = parts[0].lower() if parts else ""
     try:
         # Text-only code matching; forward origin is unavailable in VYRO.
-        if STATE.get("verify_code") and time.time() <= float(STATE.get("verify_expires", 0)) and raw == str(STATE.get("verify_code")):
+        if STATE.get("verify_code") and time.time() <= float(STATE.get("verify_expires", 0)) and re.search(r"(?:کد تأیید BLOOD:\\s*)?(\\d{6})", raw) and re.search(r"(?:کد تأیید BLOOD:\\s*)?(\\d{6})", raw).group(1) == str(STATE.get("verify_code")):
             STATE["verify_code"] = ""
             STATE["verify_expires"] = 0
             STATE["channel_verified"] = True
