@@ -454,14 +454,35 @@ BUTTON_COMMANDS = {
     "⚙️ تنظیمات و راهنما": "/settings", "تنظیمات": "/settings",
     "راهنما": "/help"
 }
+def rubika_error_detail(data):
+    if not isinstance(data, dict):
+        return "پاسخ غیرمنتظره از روبیکا: " + str(data)[:300]
+    parts = []
+    for key in ("status", "status_det", "error", "message", "description"):
+        value = data.get(key)
+        if value not in (None, ""):
+            parts.append(key + "=" + str(value)[:180])
+    return " | ".join(parts) or ("پاسخ روبیکا: " + json.dumps(data, ensure_ascii=False)[:300])
+
+
+def rubika_send_plain(target, text):
+    chat_id = target.get("chat_id", "")
+    if not chat_id:
+        return False, "شناسه مقصد روبیکا تنظیم نشده است."
+    data = rubika_request(target, "sendMessage", {"chat_id": chat_id, "text": text})
+    if not isinstance(data, dict) or str(data.get("status", "")).upper() != "OK":
+        return False, rubika_error_detail(data)
+    return True, "Rubika: sent"
+
+
 def rubika_send(target, text):
     chat_id = target.get("chat_id", "")
     if not chat_id:
         return False, "تنظیمات مقصد روبیکا ناقص است."
     payload = {"chat_id": chat_id, "text": text, "chat_keypad": MAIN_KEYPAD, "chat_keypad_type": "New"}
     data = rubika_request(target, "sendMessage", payload)
-    if str(data.get("status", "")).upper() != "OK":
-        return False, str(data.get("status_det") or "Rubika rejected the message")
+    if not isinstance(data, dict) or str(data.get("status", "")).upper() != "OK":
+        return False, rubika_error_detail(data)
     return True, "Rubika: sent"
 
 
@@ -661,14 +682,14 @@ def help_text():
 
 def begin_channel_verification(target):
     if not target.get("chat_id") or not target.get("bot_token"):
-        return "اول مقصد کانال را با /channel @channel تنظیم کن."
+        return "اول شناسه چت کانال را با /channel CHAT_ID تنظیم کن؛ @username ممکن است شناسه معتبر API نباشد."
     code = str(secrets.randbelow(900000) + 100000)
     STATE["verify_code"] = code
     STATE["verify_expires"] = time.time() + 900
     STATE["channel_verified"] = False
     STATE["setup_step"] = ""
     save_state()
-    ok, detail = rubika_send(target, "کد تأیید BLOOD: " + code + "\nاین پیام را به پیوی ربات فوروارد کن.")
+    ok, detail = rubika_send_plain(target, "کد تأیید BLOOD: " + code + "\nاین پیام را به پیوی ربات فوروارد کن.")
     if not ok:
         STATE["verify_code"] = ""
         save_state()
@@ -741,7 +762,7 @@ def handle_message(text):
             return "KEYBOARD:" + json.dumps(menu, ensure_ascii=False)
         if command in ("/channel", "/setchannel", "کانال"):
             if len(parts) < 2:
-                return "شناسه کانال را بفرست. مثال: /channel @mychannel"
+                return "شناسه چت کانال را بفرست. مثال: /channel CHAT_ID (شناسه‌ای که API روبیکا برای کانال می‌دهد)"
             channel_id = parts[1].strip()
             if len(channel_id) > 200 or not re.fullmatch(r"[@A-Za-z0-9_+-]+", channel_id):
                 return "شناسه کانال معتبر نیست."
