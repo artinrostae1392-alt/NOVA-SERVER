@@ -721,7 +721,7 @@ def handle_message(text):
             STATE["channel_verified"] = True
             STATE["setup_step"] = "video_caption"
             save_state()
-            return "کد درست است؛ کانال ثبت شد. کپشن ویدئو را بفرست."
+            return "کد درست است؛ کانال ثبت شد. حالا قالب کپشن ویدئو را بفرست.\n\nهر خطی که می‌خواهی از اطلاعات خودکار پر شود، از این علامت‌ها استفاده کن:\n{title} = عنوان ویدئو\n{description} = توضیحات\n{url} = لینک ویدئو\n{source} = منبع\n\nنمونه (همین را می‌توانی کپی کنی):\n🎬 {title}\n\n📝 {description}\n🔗 {url}\n\n#Minecraft #BLOOD\n\nمتن‌های ثابت و ایموجی‌ها را هم می‌توانی دلخواه بنویسی."
         if STATE.get("verify_code") and time.time() > float(STATE.get("verify_expires", 0)):
             STATE["verify_code"] = ""
             STATE["verify_expires"] = 0
@@ -730,7 +730,7 @@ def handle_message(text):
             STATE["video_caption"] = raw
             STATE["setup_step"] = "mod_caption"
             save_state()
-            return "کپشن ویدئو ذخیره شد. حالا کپشن ماد را بفرست."
+            return "قالب ویدئو ذخیره شد. حالا قالب کپشن ماد را بفرست.\n\nعلامت‌های قابل استفاده برای ماد:\n{title} = نام ماد\n{description} = توضیحات ماد\n{versions} = نسخه‌های سازگار ماینکرفت\n{loaders} = لودرها مثل Forge یا Fabric\n{url} = لینک دانلود مستقیم فایل\n{project_url} = صفحه اصلی ماد\n{source} = منبع انتشار\n\nنمونه (همین را می‌توانی کپی کنی):\n🧩 {title}\n\n📝 توضیحات: {description}\n🎮 نسخه‌ها: {versions}\n⚙️ لودرها: {loaders}\n📥 دانلود: {url}\n🌐 صفحه ماد: {project_url}\n\n#Minecraft #BLOOD\n\nهر چیزی بیرون از آکولادها متن ثابت است؛ علامت‌ها را دقیقاً با همین حروف انگلیسی بنویس."
         if STATE.get("setup_step") == "mod_caption":
             STATE["mod_caption"] = raw
             save_state()
