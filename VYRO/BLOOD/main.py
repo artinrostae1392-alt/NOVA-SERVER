@@ -1023,10 +1023,10 @@ def keyboard_response(message, rows):
 
 def caption_review_response(item, approved=False, note=""):
     message = (
-        "🧾 بررسی کپشن پست\\n\\n" + str(item.get("title", "بدون عنوان")) + "\\n\\n"
-        + render_candidate(item) + "\\n\\n"
+        "🧾 بررسی کپشن پست\n\n" + str(item.get("title", "بدون عنوان")) + "\n\n"
+        + render_candidate(item) + "\n\n"
         + ("✅ کپشن تأیید شده است." if approved else "📝 کپشن هنوز تأیید نشده است.")
-        + ("\\n" + note if note else "")
+        + ("\n" + note if note else "")
     )
     rows = (
         [["🚀 انتشار نهایی"], ["✏️ تغییر کپشن بعد از تأیید"], ["❌ لغو بررسی", "🏠 منوی اصلی"]]
@@ -1222,12 +1222,7 @@ def handle_message(text):
                 detail = "\n".join(errors) if errors else "منبع فعلاً محتوای تازه‌ای برنگرداند."
                 return "❌ چیزی برای انتشار پیدا نشد.\n" + detail
             item = pending[0]
-            ok, detail = publish_item(item, force=True)
-            if ok:
-                STATE.get("pending", {}).pop(item["id"], None)
-                save_state()
-                return "✅ پست واقعاً توسط API مقصد پذیرفته شد.\n\n" + detail
-            return "❌ ارسال ناموفق بود؛ API مقصد پست را تأیید نکرد.\n" + detail
+            return begin_caption_review(item)
         if command in ("/next", "/next_post", "پست بعدی"):
             return next_post_text()
         if command in ("/settings", "تنظیمات"):
