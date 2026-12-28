@@ -271,7 +271,17 @@ def rubika_send_image(target, path, caption):
     chat_id = target.get("chat_id", "")
     if not chat_id:
         return False, "تنظیمات مقصد روبیکا ناقص است."
-    data = rubika_request(target, "sendImage", {"chat_id": chat_id, "path_file": str(path), "text": caption[:900]})
+    try:
+        file_id, detail = rubika_upload_file(target, path, "Image")
+        if not file_id:
+            return False, detail
+        data = rubika_request(target, "sendImage", {
+            "chat_id": chat_id,
+            "file_id": file_id,
+            "text": caption[:900]
+        })
+    except Exception as exc:
+        return False, "خطای ارسال تصویر روبیکا: " + str(exc)
     if not isinstance(data, dict) or str(data.get("status", "")).upper() != "OK":
         return False, rubika_error_detail(data)
     return True, "Rubika: image sent"
@@ -628,31 +638,66 @@ def rubika_send(target, text):
     return True, "Rubika: sent"
 
 
+def rubika_upload_file(target, path, media_type="File"):
+    """Upload bytes to Rubika first; Bot API send methods require the returned file_id."""
+    path = Path(path)
+    if not path.is_file():
+        return None, "فایل برای ارسال روی سرور وجود ندارد: " + str(path)
+    size = path.stat().st_size
+    if size <= 0:
+        return None, "فایل دانلودشده خالی است."
+
+    request_result = rubika_request(target, "requestSendFile", {"type": media_type})
+    if not isinstance(request_result, dict) or str(request_result.get("status", "")).upper() != "OK":
+        return None, "درخواست آماده‌سازی آپلود رد شد: " + rubika_error_detail(request_result)
+
+    upload_data = request_result.get("data") or {}
+    upload_url = upload_data.get("upload_url") if isinstance(upload_data, dict) else None
+    if not upload_url or not str(upload_url).startswith("https://"):
+        return None, "روبیکا آدرس معتبر آپلود برنگرداند."
+
+    mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+    with path.open("rb") as stream:
+        response = SESSION.post(
+            upload_url,
+            files={"file": (path.name, stream, mime)},
+            timeout=120
+        )
+    response.raise_for_status()
+    try:
+        uploaded = response.json()
+    except ValueError:
+        return None, "پاسخ مرحله بارگذاری فایل JSON معتبر نیست: " + response.text[:300]
+
+    if not isinstance(uploaded, dict) or str(uploaded.get("status", "")).upper() != "OK":
+        return None, "بارگذاری فایل در سرور روبیکا ناموفق بود: " + rubika_error_detail(uploaded)
+
+    uploaded_data = uploaded.get("data") or {}
+    file_id = uploaded_data.get("file_id") if isinstance(uploaded_data, dict) else None
+    if not file_id:
+        return None, "روبیکا پس از بارگذاری شناسه file_id برنگرداند."
+    return str(file_id), "Rubika: upload complete"
+
+
 def rubika_send_file(target, path, caption):
-    # Rubika Bot API sendFile accepts a local path_file. Keep the complete
-    # rejection payload so the actual API reason is visible in VYRO.
     chat_id = target.get("chat_id", "")
     if not chat_id:
         return False, "تنظیمات مقصد روبیکا ناقص است."
-    if not Path(path).is_file():
-        return False, "فایل برای ارسال روی سرور وجود ندارد: " + str(path)
     try:
-        size = Path(path).stat().st_size
-        if size <= 0:
-            return False, "فایل دانلودشده خالی است."
+        file_id, detail = rubika_upload_file(target, path, "File")
+        if not file_id:
+            return False, detail
         data = rubika_request(target, "sendFile", {
             "chat_id": chat_id,
-            "path_file": str(path),
+            "file_id": file_id,
             "text": caption[:900]
         })
     except Exception as exc:
-        return False, "خطای درخواست sendFile: " + str(exc)
+        return False, "خطای آپلود یا ارسال فایل روبیکا: " + str(exc)
     if not isinstance(data, dict):
         return False, "پاسخ نامعتبر روبیکا در sendFile: " + str(data)[:500]
     if str(data.get("status", "")).upper() != "OK":
-        detail = rubika_error_detail(data)
-        return False, ("روبیکا فایل را نپذیرفت؛ حجم: " +
-                       str(round(size / (1024 * 1024), 2)) + " MB؛ پاسخ API: " + detail)
+        return False, "روبیکا فایل را نپذیرفت؛ پاسخ API: " + rubika_error_detail(data)
     return True, "Rubika: file sent"
 
 
