@@ -201,18 +201,6 @@ def telegram_send_document(target, path, caption):
             else str(data.get("description", "Telegram rejected document")))
 
 
-def rubika_send_file(target, path, caption):
-    token, chat_id = target.get("bot_token", ""), target.get("chat_id", "")
-    if not token or not chat_id:
-        return False, "تنظیمات مقصد روبیکا ناقص است."
-    data = http_json("POST", f"https://botapi.rubika.ir/v3/{token}/sendFile",
-                     json={"chat_id": chat_id, "path_file": str(path),
-                           "text": caption[:900]})
-    if str(data.get("status", "")).upper() != "OK":
-        return False, str(data.get("status_det") or "Rubika rejected file")
-    return True, "Rubika: file sent"
-
-
 def normalize_platform():
     value = str(CFG.get("platform", "java")).lower()
     return value if value in ("java", "bedrock", "both") else "java"
@@ -435,10 +423,11 @@ def publish_item(item, force=False):
     success_count = 0
     for name, target in targets:
         try:
-            if attachment:
-                ok, detail = (telegram_send_document(target, attachment, message)
-                              if name == "telegram" else rubika_send_file(target, attachment, message))
+            if attachment and name == "telegram":
+                ok, detail = telegram_send_document(target, attachment, message)
             else:
+                # Rubika receives the verified download URL in the caption; its raw
+                # Bot API file-upload contract is not assumed to accept this device path.
                 ok, detail = telegram_send(target, message) if name == "telegram" else rubika_send(target, message)
             results.append(detail)
             success_count += int(ok)
