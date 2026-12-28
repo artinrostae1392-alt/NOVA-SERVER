@@ -719,9 +719,18 @@ def handle_message(text):
             STATE["verify_code"] = ""
             STATE["verify_expires"] = 0
             STATE["channel_verified"] = True
-            STATE["setup_step"] = "video_caption"
+            if CFG.get("auto_video_enabled", True):
+                STATE["setup_step"] = "video_caption"
+                save_state()
+                return "کد درست است؛ کانال ثبت شد. حالا قالب کپشن ویدئو را بفرست.\\n\\nهر خطی که می‌خواهی از اطلاعات خودکار پر شود، از این علامت‌ها استفاده کن:\\n{title} = عنوان ویدئو\\n{description} = توضیحات\\n{url} = لینک ویدئو\\n{source} = منبع\\n\\nنمونه (همین را می‌توانی کپی کنی):\\n🎬 {title}\\n\\n📝 {description}\\n🔗 {url}\\n\\n#Minecraft #BLOOD\\n\\nمتن‌های ثابت و ایموجی‌ها را هم می‌توانی دلخواه بنویسی."
+            STATE["video_caption"] = ""
+            if CFG.get("auto_mod_enabled", True):
+                STATE["setup_step"] = "mod_caption"
+                save_state()
+                return "کد درست است؛ کانال ثبت شد. ارسال ویدئو خاموش است، پس تنظیم کپشن ویدئو رد شد. حالا قالب کپشن ماد را بفرست؛ اختیاری است و برای رد کردن /skip را بفرست."
+            STATE["setup_step"] = ""
             save_state()
-            return "کد درست است؛ کانال ثبت شد. حالا قالب کپشن ویدئو را بفرست.\n\nهر خطی که می‌خواهی از اطلاعات خودکار پر شود، از این علامت‌ها استفاده کن:\n{title} = عنوان ویدئو\n{description} = توضیحات\n{url} = لینک ویدئو\n{source} = منبع\n\nنمونه (همین را می‌توانی کپی کنی):\n🎬 {title}\n\n📝 {description}\n🔗 {url}\n\n#Minecraft #BLOOD\n\nمتن‌های ثابت و ایموجی‌ها را هم می‌توانی دلخواه بنویسی."
+            return finish_caption_setup()
         if STATE.get("verify_code") and time.time() > float(STATE.get("verify_expires", 0)):
             STATE["verify_code"] = ""
             STATE["verify_expires"] = 0
