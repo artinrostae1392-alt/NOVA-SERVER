@@ -626,24 +626,24 @@ def settings_text():
     channel = target.get("chat_id") or "تنظیم نشده"
     rss_count = len(CFG.get("rss_feeds", [])) if isinstance(CFG.get("rss_feeds"), list) else 0
     return (
-        "تنظیمات BLOOD\\n"
-        f"مقصد: {name}\\n"
-        f"کانال: {channel}\\n"
-        f"خوراک RSS: {rss_count}\\n"
-        f"انتشار خودکار: {'روشن' if CFG.get('auto_publish') else 'خاموش'}\\n"
+        "تنظیمات BLOOD\n"
+        f"مقصد: {name}\n"
+        f"کانال: {channel}\n"
+        f"خوراک RSS: {rss_count}\n"
+        f"انتشار خودکار: {'روشن' if CFG.get('auto_publish') else 'خاموش'}\n"
         "تنظیم کانال: /channel شناسه_کانال"
     )
 
 
 def help_text():
     return (
-        "BLOOD آماده است.\\n"
-        "/channel شناسه_کانال — تنظیم مقصد\\n"
-        "/scan نام محتوا — جست‌وجو\\n"
-        "/queue — صف انتشار\\n"
-        "/preview شناسه — پیش‌نمایش\\n"
-        "/approve شناسه — انتشار\\n"
-        "/status — وضعیت\\n"
+        "BLOOD آماده است.\n"
+        "/channel شناسه_کانال — تنظیم مقصد\n"
+        "/scan نام محتوا — جست‌وجو\n"
+        "/queue — صف انتشار\n"
+        "/preview شناسه — پیش‌نمایش\n"
+        "/approve شناسه — انتشار\n"
+        "/status — وضعیت\n"
         "/settings — تنظیمات"
     )
 
@@ -659,13 +659,13 @@ def handle_message(text):
                 target["bot_token"] = RUNTIME_TOKEN
                 target["enabled"] = True
             if not target.get("chat_id"):
-                intro = "ربات روشن شد.\\nاول کانال را تنظیم کن:\\n/channel شناسه_کانال"
+                intro = "ربات روشن شد.\nاول کانال را تنظیم کن:\n/channel شناسه_کانال"
             elif not target.get("bot_token"):
                 intro = "کانال ثبت شده، اما توکن در VYRO موجود نیست."
             else:
                 intro = "ربات آماده است. برای جست‌وجو: /scan نام محتوا"
             menu = {
-                "text": intro + "\\n\\n" + help_text(),
+                "text": intro + "\n\n" + help_text(),
                 "buttons": [
                     ["🔎 جست‌وجو", "📋 صف انتشار"],
                     ["📊 وضعیت", "⚙️ تنظیمات"]
