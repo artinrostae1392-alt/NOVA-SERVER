@@ -69,6 +69,8 @@ LOG = logging.getLogger("BLOOD")
 SESSION = requests.Session()
 SESSION.headers.update({"User-Agent": "BLOOD-VYRO/2.0"})
 MODRINTH = "https://api.modrinth.com/v2"
+RUNTIME_TOKEN = str(globals().get("BOT_TOKEN", "") or "")
+RUNTIME_PLATFORM = str(globals().get("BOT_PLATFORM", "rubika") or "rubika").lower()
 
 DEFAULT_CONFIG = {
     "platform": "java",
@@ -76,8 +78,8 @@ DEFAULT_CONFIG = {
     "minecraft_version": "1.20.1",
     "loader": "fabric",
     "search_query": "",
-    "sort": "downloads",
-    "result_limit": 20,
+    "sort": "newest",
+    "result_limit": 10,
     "telegram": {"enabled": False, "bot_token": "", "chat_id": ""},
     "rubika": {"enabled": False, "bot_token": "", "chat_id": ""},
     "rss_feeds": [],
@@ -123,6 +125,12 @@ for key, value in DEFAULT_CONFIG.items():
     CFG.setdefault(key, value)
 for key, value in DEFAULT_STATE.items():
     STATE.setdefault(key, value)
+
+if RUNTIME_TOKEN:
+    if "rubika" in RUNTIME_PLATFORM or "روبیکا" in RUNTIME_PLATFORM:
+        CFG.setdefault("rubika", {}).update({"enabled": True, "bot_token": RUNTIME_TOKEN})
+    elif "telegram" in RUNTIME_PLATFORM:
+        CFG.setdefault("telegram", {}).update({"enabled": True, "bot_token": RUNTIME_TOKEN})
 
 
 def save_state():
@@ -242,7 +250,7 @@ def normalize_platform():
     return value if value in ("java", "bedrock", "both") else "java"
 
 
-def modrinth_search():
+def modrinth_search(query=None):
     if normalize_platform() != "java":
         return [], "منبع جست‌وجوی فعلی فقط Minecraft Java را پوشش می‌دهد؛ برای Bedrock منبع تأییدشده‌ای تنظیم نشده است."
     kind = str(CFG.get("content_type", "mod")).lower()
@@ -264,7 +272,7 @@ def modrinth_search():
         sort = "downloads"
     limit = max(1, min(50, int(CFG.get("result_limit", 20))))
     data = http_json("GET", MODRINTH + "/search", params={
-        "query": str(CFG.get("search_query", "")),
+        "query": str(query if query is not None else CFG.get("search_query", "")).strip(),
         "facets": json.dumps(facets),
         "index": sort,
         "limit": limit
@@ -607,34 +615,36 @@ def status_text():
     )
 
 
+def active_target():
+    if "telegram" in RUNTIME_PLATFORM:
+        return "telegram", CFG.get("telegram", {})
+    return "rubika", CFG.get("rubika", {})
+
+
 def settings_text():
+    name, target = active_target()
+    channel = target.get("chat_id") or "تنظیم نشده"
     rss_count = len(CFG.get("rss_feeds", [])) if isinstance(CFG.get("rss_feeds"), list) else 0
-    bedrock_count = len(CFG.get("bedrock_rss_feeds", [])) if isinstance(CFG.get("bedrock_rss_feeds"), list) else 0
     return (
-        "⚙️ تنظیمات BLOOD\\n"
-        f"پلتفرم: {normalize_platform()}\\n"
-        f"نوع محتوا: {CFG.get('content_type')}\\n"
-        f"نسخه Minecraft: {CFG.get('minecraft_version')}\\n"
-        f"لودر: {CFG.get('loader')}\\n"
+        "تنظیمات BLOOD\\n"
+        f"مقصد: {name}\\n"
+        f"کانال: {channel}\\n"
+        f"خوراک RSS: {rss_count}\\n"
         f"انتشار خودکار: {'روشن' if CFG.get('auto_publish') else 'خاموش'}\\n"
-        f"ارسال فایل: {'روشن' if CFG.get('attach_files') else 'خاموش'}\\n"
-        f"خوراک ویدئو: {rss_count}\\n"
-        f"خوراک Bedrock: {bedrock_count}\\n\\n"
-        "توکن‌ها و تنظیمات اصلی از فایل config.json تغییر می‌کنند."
+        "تنظیم کانال: /channel شناسه_کانال"
     )
+
 
 def help_text():
     return (
-        "🩸 BLOOD — منوی اصلی\\n"
-        "🔎 جست‌وجو: محتوای تازه\\n"
-        "📋 صف انتشار: موارد منتظر بررسی\\n"
-        "🎬 ویدئوها: خوراک RSS\\n"
-        "🧱 بدراک: خوراک Bedrock\\n"
-        "📊 وضعیت: وضعیت ربات\\n"
-        "⚙️ تنظیمات و راهنما: خلاصه تنظیمات\\n\\n"
-        "پیش‌نمایش یک مورد: پیش‌نمایش ID\\n"
-        "تأیید انتشار: تأیید ID\\n"
-        "انتشار خودکار و ارسال فایل به‌صورت پیش‌فرض خاموش است."
+        "BLOOD آماده است.\\n"
+        "/channel شناسه_کانال — تنظیم مقصد\\n"
+        "/scan نام محتوا — جست‌وجو\\n"
+        "/queue — صف انتشار\\n"
+        "/preview شناسه — پیش‌نمایش\\n"
+        "/approve شناسه — انتشار\\n"
+        "/status — وضعیت\\n"
+        "/settings — تنظیمات"
     )
 
 def handle_message(text):
@@ -644,30 +654,56 @@ def handle_message(text):
     command = parts[0].lower() if parts else ""
     try:
         if command in ("/start", "/help", "شروع", "راهنما"):
+            name, target = active_target()
+            if RUNTIME_TOKEN:
+                target["bot_token"] = RUNTIME_TOKEN
+                target["enabled"] = True
+            if not target.get("chat_id"):
+                intro = "ربات روشن شد.\\nاول کانال را تنظیم کن:\\n/channel شناسه_کانال"
+            elif not target.get("bot_token"):
+                intro = "کانال ثبت شده، اما توکن در VYRO موجود نیست."
+            else:
+                intro = "ربات آماده است. برای جست‌وجو: /scan نام محتوا"
             menu = {
-                "text": help_text(),
+                "text": intro + "\\n\\n" + help_text(),
                 "buttons": [
                     ["🔎 جست‌وجو", "📋 صف انتشار"],
-                    ["🎬 ویدئوها", "🧱 بدراک"],
-                    ["📊 وضعیت", "⚙️ تنظیمات و راهنما"]
+                    ["📊 وضعیت", "⚙️ تنظیمات"]
                 ]
             }
             return "KEYBOARD:" + json.dumps(menu, ensure_ascii=False)
+        if command in ("/channel", "/setchannel", "کانال"):
+            if len(parts) < 2:
+                return "شناسه کانال را بفرست. مثال: /channel @mychannel"
+            channel_id = parts[1].strip()
+            if len(channel_id) > 200 or not re.fullmatch(r"[@A-Za-z0-9_+-]+", channel_id):
+                return "شناسه کانال معتبر نیست."
+            name, target = active_target()
+            target["chat_id"] = channel_id
+            if RUNTIME_TOKEN:
+                target["bot_token"] = RUNTIME_TOKEN
+            target["enabled"] = True
+            save_config()
+            return "کانال ذخیره شد. ربات را در کانال مدیر کن و /start را بزن."
         if command in ("/settings", "تنظیمات"):
             return settings_text()
         if command in ("/status", "وضعیت"):
             return status_text()
         if command in ("/scan", "/search", "جستجو", "جست‌وجو"):
+            query = " ".join(parts[1:]).strip()
+            if not query:
+                return "چی پیدا کنم؟ مثال: /scan shader"
+            CFG["search_query"] = query
+            save_config()
             items, errors = scan_and_queue()
             if not items:
-                return "مورد تازه‌ای پیدا نشد." + (("\n" + "\n".join(errors)) if errors else "")
-            lines = ["موارد تازه برای بررسی:"]
+                return "چیزی پیدا نشد. اسم دیگری امتحان کن." + (("\\n" + "\\n".join(errors)) if errors else "")
+            lines = ["نتایج جست‌وجو:"]
             for item in items[:10]:
-                lines.append(f"- {item['title']} | شناسه: {item['id']} | منبع: {item['source']}")
-            if errors:
-                lines.extend(["خطاهای منبع:", *errors])
-            lines.append("پیش‌نمایش ID | تأیید ID")
-            return "\n".join(lines)
+                lines.append(f"- {item['title']} | ID: {item['id']}")
+            lines.append("برای پیش‌نمایش: /preview شناسه")
+            lines.append("برای انتشار: /approve شناسه")
+            return "\\n".join(lines)
         if command == "/queue":
             pending = list(STATE.get("pending", {}).values())
             if not pending:
