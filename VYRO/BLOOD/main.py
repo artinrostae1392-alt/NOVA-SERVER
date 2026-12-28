@@ -629,13 +629,30 @@ def rubika_send(target, text):
 
 
 def rubika_send_file(target, path, caption):
-    # Uses the documented sendFile method contract; success is only reported on API status OK.
+    # Rubika Bot API sendFile accepts a local path_file. Keep the complete
+    # rejection payload so the actual API reason is visible in VYRO.
     chat_id = target.get("chat_id", "")
     if not chat_id:
         return False, "تنظیمات مقصد روبیکا ناقص است."
-    data = rubika_request(target, "sendFile", {"chat_id": chat_id, "path_file": str(path), "text": caption[:900]})
+    if not Path(path).is_file():
+        return False, "فایل برای ارسال روی سرور وجود ندارد: " + str(path)
+    try:
+        size = Path(path).stat().st_size
+        if size <= 0:
+            return False, "فایل دانلودشده خالی است."
+        data = rubika_request(target, "sendFile", {
+            "chat_id": chat_id,
+            "path_file": str(path),
+            "text": caption[:900]
+        })
+    except Exception as exc:
+        return False, "خطای درخواست sendFile: " + str(exc)
+    if not isinstance(data, dict):
+        return False, "پاسخ نامعتبر روبیکا در sendFile: " + str(data)[:500]
     if str(data.get("status", "")).upper() != "OK":
-        return False, str(data.get("status_det") or "Rubika sendFile rejected the file")
+        detail = rubika_error_detail(data)
+        return False, ("روبیکا فایل را نپذیرفت؛ حجم: " +
+                       str(round(size / (1024 * 1024), 2)) + " MB؛ پاسخ API: " + detail)
     return True, "Rubika: file sent"
 
 
@@ -1020,6 +1037,8 @@ def handle_message(text):
         if command == "/platform_menu":
             return "🎮 انتخاب پلتفرم\n/java — Java\n/platform bedrock — Bedrock\n/platform both — هر دو"
         if command in ("/post_now", "/send_now", "ارسال فوری", "ارسال همین الان"):
+            # Manual publishing intentionally bypasses the automatic quiet-hour
+            # window and interval; the daily safety quota remains in force.
             if not enabled_targets():
                 return "❌ مقصد انتشار تنظیم نشده است. ابتدا /channel را تنظیم کن."
             platform = normalize_platform()
