@@ -730,9 +730,13 @@ def handle_message(text):
             STATE["video_caption"] = raw
             STATE["setup_step"] = "mod_caption"
             save_state()
-            return "قالب ویدئو ذخیره شد. حالا قالب کپشن ماد را بفرست.\n\nعلامت‌های قابل استفاده برای ماد:\n{title} = نام ماد\n{description} = توضیحات ماد\n{versions} = نسخه‌های سازگار ماینکرفت\n{loaders} = لودرها مثل Forge یا Fabric\n{url} = لینک دانلود مستقیم فایل\n{project_url} = صفحه اصلی ماد\n{source} = منبع انتشار\n\nنمونه (همین را می‌توانی کپی کنی):\n🧩 {title}\n\n📝 توضیحات: {description}\n🎮 نسخه‌ها: {versions}\n⚙️ لودرها: {loaders}\n📥 دانلود: {url}\n🌐 صفحه ماد: {project_url}\n\n#Minecraft #BLOOD\n\nهر چیزی بیرون از آکولادها متن ثابت است؛ علامت‌ها را دقیقاً با همین حروف انگلیسی بنویس."
+            return "قالب ویدئو ذخیره شد. حالا قالب کپشن ماد را بفرست.\n\nعلامت‌های قابل استفاده برای ماد:\n{title} = نام ماد\n{description} = توضیحات ماد\n{versions} = نسخه‌های سازگار ماینکرفت\n{loaders} = لودرها مثل Forge یا Fabric\n{url} = لینک دانلود مستقیم فایل\n{project_url} = صفحه اصلی ماد\n{source} = منبع انتشار\n\nنمونه (همین را می‌توانی کپی کنی):\n🧩 {title}\n\n📝 توضیحات: {description}\n🎮 نسخه‌ها: {versions}\n⚙️ لودرها: {loaders}\n📥 دانلود: {url}\n🌐 صفحه ماد: {project_url}\n\n#Minecraft #BLOOD\n\nهر چیزی بیرون از آکولادها متن ثابت است؛ علامت‌ها را دقیقاً با همین حروف انگلیسی بنویس.\n\nاگر نمی‌خواهی قالب اختصاصی ماد داشته باشی، /skip یا «رد کردن» را بفرست تا قالب پیش‌فرض استفاده شود."
         if STATE.get("setup_step") == "mod_caption":
-            STATE["mod_caption"] = raw
+            # Custom mod caption is optional; /skip keeps the built-in post template.
+            if raw.lower() in ("/skip", "skip", "رد کردن", "ردش کن", "بدون کپشن", "پیش‌فرض"):
+                STATE["mod_caption"] = ""
+            else:
+                STATE["mod_caption"] = raw
             save_state()
             return finish_caption_setup()
         if raw.lower() in ("ادمین کردم", "ادمین شد", "ادمینش کردم"):
