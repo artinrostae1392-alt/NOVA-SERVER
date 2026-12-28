@@ -330,6 +330,16 @@ def make_project_candidate(hit):
     return vals
 
 
+def is_safe_minecraft_post(title, description=""):
+    text_value = (str(title or "") + " " + str(description or "")).lower()
+    blocked_terms = (
+        "weapon", "weapons", "firearm", "firearms", "gun", "guns", "rifle",
+        "pistol", "shotgun", "grenade", "explosive", "explosives", "bomb",
+        "knife", "knives", "sword", "swords", "realistic combat"
+    )
+    return not any(term in text_value for term in blocked_terms)
+
+
 def rss_candidates(feed_key="rss_feeds", content_kind="video"):
     found = []
     feeds = CFG.get(feed_key, [])
@@ -347,6 +357,9 @@ def rss_candidates(feed_key="rss_feeds", content_kind="video"):
                 entries = root.findall(".//{http://www.w3.org/2005/Atom}entry")
             for entry in entries[:15]:
                 title = (entry.findtext("title") or "Minecraft video").strip()
+                description = (entry.findtext("description") or "").strip()
+                if not is_safe_minecraft_post(title, description):
+                    continue
                 link = (entry.findtext("link") or "").strip()
                 if not link:
                     atom_link = entry.find("{http://www.w3.org/2005/Atom}link")
