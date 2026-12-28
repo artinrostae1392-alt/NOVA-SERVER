@@ -451,7 +451,7 @@ BUTTON_COMMANDS = {
     "🎬 ویدئوها": "/videos", "ویدئوها": "/videos",
     "🧱 بدراک": "/bedrock", "بدراک": "/bedrock",
     "📊 وضعیت": "/status", "وضعیت": "/status",
-    "⚙️ تنظیمات و راهنما": "/settings", "تنظیمات": "/settings",
+    "⚙️ تنظیمات": "/settings", "⚙️ تنظیمات و راهنما": "/settings", "تنظیمات": "/settings",
     "راهنما": "/help"
 }
 def rubika_error_detail(data):
@@ -479,7 +479,7 @@ def rubika_send(target, text):
     chat_id = target.get("chat_id", "")
     if not chat_id:
         return False, "تنظیمات مقصد روبیکا ناقص است."
-    payload = {"chat_id": chat_id, "text": text, "chat_keypad": MAIN_KEYPAD, "chat_keypad_type": "New"}
+    payload = {"chat_id": chat_id, "text": text}
     data = rubika_request(target, "sendMessage", payload)
     if not isinstance(data, dict) or str(data.get("status", "")).upper() != "OK":
         return False, rubika_error_detail(data)
@@ -498,12 +498,12 @@ def rubika_send_file(target, path, caption):
 
 
 def enabled_targets():
-    targets = []
-    for name in ("telegram", "rubika"):
-        config = CFG.get(name, {})
-        if isinstance(config, dict) and config.get("enabled"):
-            targets.append((name, config))
-    return targets
+    # This destination is for channel publishing only. VYRO sends command replies
+    # to the private chat that originated each incoming message.
+    name, config = active_target()
+    if isinstance(config, dict) and config.get("enabled") and config.get("chat_id"):
+        return [(name, config)]
+    return []
 
 
 def publish_item(item, force=False):
@@ -689,12 +689,9 @@ def begin_channel_verification(target):
     STATE["channel_verified"] = False
     STATE["setup_step"] = ""
     save_state()
-    ok, detail = rubika_send_plain(target, "کد تأیید BLOOD: " + code + "\nاین پیام را به پیوی ربات فوروارد کن.")
-    if not ok:
-        STATE["verify_code"] = ""
-        save_state()
-        return "ارسال کد به کانال ناموفق بود: " + detail
-    return "کد در کانال فرستاده شد. همان پیام را به پیوی ربات فوروارد کن."
+    # Return the code to VYRO; VYRO replies to the private chat that sent the command.
+    # Never send setup or verification messages to the channel.
+    return "کد تأیید خصوصی BLOOD: " + code + "\\nاین کد را همین‌جا در پیوی ربات بفرست. توجه: این کد فقط ادامهٔ تنظیمات را تأیید می‌کند؛ مدیر بودن ربات در کانال را باید جداگانه بررسی کرده باشی."
 
 
 def finish_caption_setup():
