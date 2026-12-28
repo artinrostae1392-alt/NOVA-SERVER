@@ -16,6 +16,8 @@ import logging
 import re
 import time
 import hashlib
+import mimetypes
+import zipfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from datetime import datetime, timezone
@@ -47,6 +49,9 @@ DEFAULT_CONFIG = {
     "post_template": "🧱 {title}\n\n{description}\n\nنسخه: {versions}\nلودر: {loaders}\nدانلود: {url}\n\n#Minecraft #BLOOD",
     "video_template": "🎬 {title}\n{url}\n#Minecraft",
     "auto_publish": False,
+    "attach_files": False,
+    "max_download_mb": 80,
+    "max_archive_entries": 2500,
     "min_hours_between_posts": 8,
     "max_posts_per_day": 3,
     "publish_days": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
@@ -106,6 +111,106 @@ def http_json(method, url, **kwargs):
 def safe_https_url(value):
     parsed = urlparse(value or "")
     return parsed.scheme == "https" and bool(parsed.hostname)
+
+
+def download_project_file(item):
+    """Download only from Modrinth's official CDN; never unpack or execute content."""
+    parsed = urlparse(item.get("url", ""))
+    if parsed.scheme != "https" or parsed.hostname not in ("cdn.modrinth.com", "modrinth.com"):
+        raise RuntimeError("دامنه فایل دانلودی مجاز نیست.")
+    max_bytes = max(1, min(500, int(CFG.get("max_download_mb", 80)))) * 1024 * 1024
+    folder = ROOT / "downloads"
+    folder.mkdir(exist_ok=True)
+    name = Path(item.get("file_name") or "minecraft-content.jar").name
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", name)[:120] or "content.bin"
+    target = folder / (item.get("fingerprint", "")[:16] + "_" + name)
+    digest = hashlib.sha256()
+    total = 0
+    response = SESSION.get(item["url"], stream=True, timeout=40)
+    response.raise_for_status()
+    length = response.headers.get("Content-Length")
+    if length and int(length) > max_bytes:
+        raise RuntimeError("حجم فایل از سقف مجاز بیشتر است.")
+    with target.open("wb") as stream:
+        for chunk in response.iter_content(64 * 1024):
+            if not chunk:
+                continue
+            total += len(chunk)
+            if total > max_bytes:
+                stream.close()
+                target.unlink(missing_ok=True)
+                raise RuntimeError("حجم فایل از سقف مجاز بیشتر است.")
+            digest.update(chunk)
+            stream.write(chunk)
+    if total == 0:
+        target.unlink(missing_ok=True)
+        raise RuntimeError("فایل دانلودشده خالی است.")
+    return target, digest.hexdigest()
+
+
+def inspect_download(path):
+    """Conservative static archive screening, not an antivirus verdict."""
+    dangerous = (".exe", ".dll", ".bat", ".cmd", ".ps1", ".sh", ".msi",
+                 ".scr", ".com", ".vbs", ".apk", ".jar")
+    max_entries = max(1, min(10000, int(CFG.get("max_archive_entries", 2500))))
+    if not zipfile.is_zipfile(path):
+        return False, "ساختار فایل ZIP/JAR قابل بررسی نیست؛ انتشار فایل متوقف شد."
+    try:
+        with zipfile.ZipFile(path, "r") as archive:
+            entries = archive.infolist()
+            if len(entries) > max_entries:
+                return False, "تعداد فایل‌های داخل آرشیو غیرعادی و بیش از حد مجاز است."
+            total_uncompressed = 0
+            for entry in entries:
+                normalized = entry.filename.replace("\\", "/")
+                if normalized.startswith("/") or re.match(r"^[A-Za-z]:", normalized):
+                    return False, "مسیر غیرمجاز داخل آرشیو شناسایی شد."
+                if any(part == ".." for part in normalized.split("/")):
+                    return False, "مسیر خروج از پوشه داخل آرشیو شناسایی شد."
+                if normalized.lower().endswith(dangerous):
+                    return False, "فایل اجرایی/اسکریپتی غیرمنتظره داخل آرشیو شناسایی شد."
+                total_uncompressed += entry.file_size
+                if total_uncompressed > 300 * 1024 * 1024:
+                    return False, "حجم بازشده آرشیو بیش از سقف بررسی است."
+                if entry.file_size > 5 * 1024 * 1024 and entry.compress_size == 0:
+                    return False, "نسبت فشرده‌سازی مشکوک است."
+                if entry.compress_size and entry.file_size / entry.compress_size > 200:
+                    return False, "احتمال آرشیو فشرده‌سازی‌شده غیرعادی وجود دارد."
+            bad = archive.testzip()
+            if bad:
+                return False, "خرابی CRC در یکی از فایل‌های آرشیو تشخیص داده شد."
+    except (OSError, zipfile.BadZipFile, RuntimeError) as exc:
+        return False, "آرشیو قابل بررسی نیست: " + str(exc)
+    return True, "بررسی ساختار آرشیو موفق بود؛ این نتیجه تضمین پاک‌بودن از بدافزار نیست."
+
+
+def telegram_send_document(target, path, caption):
+    token, chat_id = target.get("bot_token", ""), target.get("chat_id", "")
+    if not token or not chat_id:
+        return False, "تنظیمات مقصد تلگرام ناقص است."
+    endpoint = f"https://api.telegram.org/bot{token}/sendDocument"
+    with path.open("rb") as stream:
+        response = SESSION.post(endpoint,
+            data={"chat_id": chat_id, "caption": caption[:900]},
+            files={"document": (path.name, stream,
+                    mimetypes.guess_type(path.name)[0] or "application/octet-stream")},
+            timeout=90)
+    response.raise_for_status()
+    data = response.json()
+    return (bool(data.get("ok")), "Telegram: document sent" if data.get("ok")
+            else str(data.get("description", "Telegram rejected document")))
+
+
+def rubika_send_file(target, path, caption):
+    token, chat_id = target.get("bot_token", ""), target.get("chat_id", "")
+    if not token or not chat_id:
+        return False, "تنظیمات مقصد روبیکا ناقص است."
+    data = http_json("POST", f"https://botapi.rubika.ir/v3/{token}/sendFile",
+                     json={"chat_id": chat_id, "path_file": str(path),
+                           "text": caption[:900]})
+    if str(data.get("status", "")).upper() != "OK":
+        return False, str(data.get("status_det") or "Rubika rejected file")
+    return True, "Rubika: file sent"
 
 
 def normalize_platform():
@@ -177,7 +282,8 @@ def make_project_candidate(hit):
         "url": file_info["url"],
         "project_url": "https://modrinth.com/" + str(hit.get("project_type", "mod")) + "/" + project_id,
         "source": "Modrinth",
-        "kind": "project"
+        "kind": "project",
+        "file_name": str(file_info.get("filename") or (project_id + ".jar"))[:180]
     }
     vals["fingerprint"] = hashlib.sha256(
         (project_id + "|" + vals["url"]).encode("utf-8")
@@ -309,16 +415,41 @@ def publish_item(item, force=False):
     if not targets:
         return False, "هیچ مقصد فعالی تنظیم نشده است."
     message = render_candidate(item)
+    attachment = None
+    if CFG.get("attach_files", False) and item.get("kind") == "project":
+        try:
+            attachment, file_hash = download_project_file(item)
+            clean, scan_detail = inspect_download(attachment)
+            if not clean:
+                attachment.unlink(missing_ok=True)
+                record_history(item, "blocked", scan_detail)
+                save_state()
+                return False, "فایل برای انتشار رد شد: " + scan_detail
+            item["file_sha256"] = file_hash
+            message += "\n\nSHA-256: " + file_hash
+            LOG.info("Archive inspection: %s", scan_detail)
+        except Exception as exc:
+            LOG.exception("Download or archive inspection failed")
+            return False, "دانلود/بررسی فایل ناموفق بود؛ چیزی منتشر نشد: " + str(exc)
     results = []
     success_count = 0
     for name, target in targets:
         try:
-            ok, detail = telegram_send(target, message) if name == "telegram" else rubika_send(target, message)
+            if attachment:
+                ok, detail = (telegram_send_document(target, attachment, message)
+                              if name == "telegram" else rubika_send_file(target, attachment, message))
+            else:
+                ok, detail = telegram_send(target, message) if name == "telegram" else rubika_send(target, message)
             results.append(detail)
             success_count += int(ok)
         except Exception as exc:
             LOG.exception("%s publishing failed", name)
             results.append(name + ": " + str(exc))
+    if attachment:
+        try:
+            attachment.unlink(missing_ok=True)
+        except OSError:
+            LOG.warning("Could not remove temporary download: %s", attachment)
     if success_count:
         STATE["last_post"] = time.time()
         STATE["daily_count"] = STATE.get("daily_count", 0) + 1
@@ -404,7 +535,8 @@ def status_text():
         f"در صف بررسی: {len(STATE.get('pending', {}))}\n"
         f"انتشار امروز: {STATE.get('daily_count', 0)} / {CFG.get('max_posts_per_day', 3)}\n"
         f"تاریخچه: {len(STATE.get('history', []))}\n"
-        f"انتشار خودکار: {'روشن' if CFG.get('auto_publish') else 'خاموش'}"
+        f"انتشار خودکار: {'روشن' if CFG.get('auto_publish') else 'خاموش'}\n"
+        f"ارسال فایل پیوست: {'روشن' if CFG.get('attach_files') else 'خاموش'}"
     )
 
 
@@ -420,7 +552,8 @@ def help_text():
         "/history — آخرین انتشارها\n"
         "/videos — پیوندهای RSS\n"
         "/help — راهنما\n\n"
-        "نکته: انتشار خودکار در تنظیمات اولیه خاموش است."
+        "نکته: انتشار خودکار و ارسال فایل در تنظیمات اولیه خاموش هستند.\n"
+        "بررسی فایل، اسکن ضدبدافزار کامل نیست و فقط غربالگری ساختاری انجام می‌دهد."
     )
 
 
