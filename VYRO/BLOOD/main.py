@@ -743,14 +743,18 @@ def publish_item(item, force=False):
     targets = enabled_targets()
     if not targets:
         return False, "هیچ مقصد فعالی تنظیم نشده است."
+
     message = render_candidate(item)
     attachment = None
     image_attachment = None
     if item.get("kind") == "project":
         try:
             image_attachment = download_project_image(item)
+            if not image_attachment:
+                LOG.warning("No usable project image URL for %s", item.get("title", "unknown"))
         except Exception:
             LOG.exception("Project cover image download failed")
+
     if CFG.get("attach_files", True) and item.get("kind") == "project":
         try:
             attachment, file_hash = download_project_file(item)
@@ -765,58 +769,59 @@ def publish_item(item, force=False):
         except Exception as exc:
             LOG.exception("Download or archive inspection failed")
             return False, "دانلود/بررسی فایل ناموفق بود؛ چیزی منتشر نشد: " + str(exc)
+
     results = []
-    success_count = 0
+    successful_deliveries = 0
     for name, target in targets:
         try:
+            # Image and mod file are independent deliveries. A failed image
+            # must never prevent attempting the actual mod file.
             if image_attachment:
                 photo_ok, photo_detail = (
                     telegram_send_photo(target, image_attachment, message)
                     if name == "telegram" else rubika_send_image(target, image_attachment, message)
                 )
-                results.append(photo_detail)
-                if not photo_ok:
-                    continue
-                if attachment:
-                    file_ok, file_detail = (
-                        telegram_send_document(target, attachment, render_file_caption(item))
-                        if name == "telegram" else rubika_send_file(target, attachment, render_file_caption(item))
-                    )
-                    results.append(file_detail)
-                    success_count += int(file_ok)
-                else:
-                    success_count += 1
-            elif attachment:
-                ok, detail = (
+                results.append("تصویر: " + photo_detail)
+                successful_deliveries += int(photo_ok)
+
+            if attachment:
+                file_ok, file_detail = (
                     telegram_send_document(target, attachment, render_file_caption(item))
                     if name == "telegram" else rubika_send_file(target, attachment, render_file_caption(item))
                 )
-                results.append(detail)
-                success_count += int(ok)
-            else:
-                ok, detail = telegram_send(target, message) if name == "telegram" else rubika_send(target, message)
-                results.append(detail)
-                success_count += int(ok)
+                results.append("فایل: " + file_detail)
+                successful_deliveries += int(file_ok)
+
+            if not image_attachment and not attachment:
+                text_ok, text_detail = (
+                    telegram_send(target, message) if name == "telegram"
+                    else rubika_send(target, message)
+                )
+                results.append("متن: " + text_detail)
+                successful_deliveries += int(text_ok)
         except Exception as exc:
             LOG.exception("%s publishing failed", name)
             results.append(name + ": " + str(exc))
+
     for temporary_file in (attachment, image_attachment):
         if temporary_file:
             try:
                 temporary_file.unlink(missing_ok=True)
             except OSError:
                 LOG.warning("Could not remove temporary download: %s", temporary_file)
-    if success_count:
+
+    if successful_deliveries:
         STATE["last_post"] = time.time()
         STATE["daily_count"] = STATE.get("daily_count", 0) + 1
         remember_seen(item)
-        record_history(item, "published" if success_count == len(targets) else "partial",
+        record_history(item, "published" if successful_deliveries >= len(targets) else "partial",
                        " | ".join(results))
         save_state()
         return True, "\n".join(results)
-    record_history(item, "failed", " | ".join(results))
+
+    record_history(item, "failed", " | ".join(results) or "هیچ محتوایی برای ارسال آماده نشد.")
     save_state()
-    return False, "\n".join(results)
+    return False, "\n".join(results) or "هیچ محتوایی برای ارسال آماده نشد."
 
 
 def record_history(item, status, detail=""):
