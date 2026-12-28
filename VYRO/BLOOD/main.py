@@ -59,11 +59,12 @@ ROOT = choose_data_directory()
 CONFIG_PATH = ROOT / "config.json"
 STATE_PATH = ROOT / "state.json"
 LOG_PATH = ROOT / "blood.log"
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s %(levelname)s %(message)s",
-    handlers=[logging.FileHandler(str(LOG_PATH), encoding="utf-8"), logging.StreamHandler()]
-)
+_handlers = [logging.StreamHandler()]
+try:
+    _handlers.insert(0, logging.FileHandler(str(LOG_PATH), encoding="utf-8"))
+except OSError:
+    pass
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", handlers=_handlers)
 LOG = logging.getLogger("BLOOD")
 SESSION = requests.Session()
 SESSION.headers.update({"User-Agent": "BLOOD-VYRO/2.0"})
@@ -422,11 +423,30 @@ def rubika_request(target, method, payload):
     return http_json("POST", f"https://botapi.rubika.ir/v3/{token}/{method}", json=payload)
 
 
+MAIN_KEYPAD = {
+    "rows": [
+        {"buttons": [{"button_text": "🔎 جست‌وجو", "id": "blood_scan", "type": "Simple"}, {"button_text": "📋 صف انتشار", "id": "blood_queue", "type": "Simple"}]},
+        {"buttons": [{"button_text": "🎬 ویدئوها", "id": "blood_videos", "type": "Simple"}, {"button_text": "🧱 بدراک", "id": "blood_bedrock", "type": "Simple"}]},
+        {"buttons": [{"button_text": "📊 وضعیت", "id": "blood_status", "type": "Simple"}, {"button_text": "⚙️ تنظیمات و راهنما", "id": "blood_settings", "type": "Simple"}]}
+    ],
+    "resize_keyboard": True,
+    "one_time_keyboard": False
+}
+BUTTON_COMMANDS = {
+    "🔎 جست‌وجو": "/scan", "جست‌وجو": "/scan", "جستجو": "/scan",
+    "📋 صف انتشار": "/queue", "صف انتشار": "/queue", "صف": "/queue",
+    "🎬 ویدئوها": "/videos", "ویدئوها": "/videos",
+    "🧱 بدراک": "/bedrock", "بدراک": "/bedrock",
+    "📊 وضعیت": "/status", "وضعیت": "/status",
+    "⚙️ تنظیمات و راهنما": "/settings", "تنظیمات": "/settings",
+    "راهنما": "/help"
+}
 def rubika_send(target, text):
     chat_id = target.get("chat_id", "")
     if not chat_id:
         return False, "تنظیمات مقصد روبیکا ناقص است."
-    data = rubika_request(target, "sendMessage", {"chat_id": chat_id, "text": text})
+    payload = {"chat_id": chat_id, "text": text, "chat_keypad": MAIN_KEYPAD, "chat_keypad_type": "New"}
+    data = rubika_request(target, "sendMessage", payload)
     if str(data.get("status", "")).upper() != "OK":
         return False, str(data.get("status_det") or "Rubika rejected the message")
     return True, "Rubika: sent"
@@ -587,30 +607,46 @@ def status_text():
     )
 
 
-def help_text():
+def settings_text():
+    rss_count = len(CFG.get("rss_feeds", [])) if isinstance(CFG.get("rss_feeds"), list) else 0
+    bedrock_count = len(CFG.get("bedrock_rss_feeds", [])) if isinstance(CFG.get("bedrock_rss_feeds"), list) else 0
     return (
-        "🩸 ربات پست‌گزار BLOOD\n"
-        "/status — وضعیت ربات\n"
-        "/scan — جست‌وجوی محتوای تازه و افزودن به صف\n"
-        "/queue — نمایش موارد منتظر تأیید\n"
-        "/preview ID — پیش‌نمایش یک مورد\n"
-        "/approve ID — تأیید و انتشار یک مورد\n"
-        "/publish ID — انتشار فوری با رعایت سقف روزانه\n"
-        "/history — آخرین انتشارها\n"
-        "/videos — پیوندهای RSS\n"
-        "/help — راهنما\n\n"
-        "نکته: انتشار خودکار و ارسال فایل در تنظیمات اولیه خاموش هستند.\n"
-        "بررسی فایل، اسکن ضدبدافزار کامل نیست و فقط غربالگری ساختاری انجام می‌دهد."
+        "⚙️ تنظیمات BLOOD\\n"
+        f"پلتفرم: {normalize_platform()}\\n"
+        f"نوع محتوا: {CFG.get('content_type')}\\n"
+        f"نسخه Minecraft: {CFG.get('minecraft_version')}\\n"
+        f"لودر: {CFG.get('loader')}\\n"
+        f"انتشار خودکار: {'روشن' if CFG.get('auto_publish') else 'خاموش'}\\n"
+        f"ارسال فایل: {'روشن' if CFG.get('attach_files') else 'خاموش'}\\n"
+        f"خوراک ویدئو: {rss_count}\\n"
+        f"خوراک Bedrock: {bedrock_count}\\n\\n"
+        "توکن‌ها و تنظیمات اصلی از فایل config.json تغییر می‌کنند."
     )
 
+def help_text():
+    return (
+        "🩸 BLOOD — منوی اصلی\\n"
+        "🔎 جست‌وجو: محتوای تازه\\n"
+        "📋 صف انتشار: موارد منتظر بررسی\\n"
+        "🎬 ویدئوها: خوراک RSS\\n"
+        "🧱 بدراک: خوراک Bedrock\\n"
+        "📊 وضعیت: وضعیت ربات\\n"
+        "⚙️ تنظیمات و راهنما: خلاصه تنظیمات\\n\\n"
+        "پیش‌نمایش یک مورد: پیش‌نمایش ID\\n"
+        "تأیید انتشار: تأیید ID\\n"
+        "انتشار خودکار و ارسال فایل به‌صورت پیش‌فرض خاموش است."
+    )
 
 def handle_message(text):
     raw = (text or "").strip()
+    raw = BUTTON_COMMANDS.get(raw, raw)
     parts = raw.split()
     command = parts[0].lower() if parts else ""
     try:
         if command in ("/start", "/help", "شروع", "راهنما"):
             return help_text()
+        if command in ("/settings", "تنظیمات"):
+            return settings_text()
         if command in ("/status", "وضعیت"):
             return status_text()
         if command in ("/scan", "/search", "جستجو", "جست‌وجو"):
@@ -622,7 +658,7 @@ def handle_message(text):
                 lines.append(f"- {item['title']} | شناسه: {item['id']} | منبع: {item['source']}")
             if errors:
                 lines.extend(["خطاهای منبع:", *errors])
-            lines.append("برای مشاهده متن از /preview ID و برای انتشار از /approve ID استفاده کن.")
+            lines.append("پیش‌نمایش ID | تأیید ID")
             return "\n".join(lines)
         if command == "/queue":
             pending = list(STATE.get("pending", {}).values())
@@ -632,13 +668,13 @@ def handle_message(text):
                 f"{x.get('title')} | {x.get('source')} | ID: {x.get('id')}"
                 for x in pending[:20]
             )
-        if command in ("/preview", "/approve", "/publish"):
+        if command in ("/preview", "/approve", "/publish", "پیش‌نمایش", "تأیید", "تایید", "انتشار"):
             if len(parts) < 2:
                 return "شناسه محتوا را هم وارد کن."
             item = get_pending(parts[1])
             if not item:
                 return "این شناسه در صف وجود ندارد؛ ابتدا /scan را اجرا کن."
-            if command == "/preview":
+            if command in ("/preview", "پیش‌نمایش"):
                 return preview(item)
             ok, detail = publish_item(item, force=True)
             if ok:
