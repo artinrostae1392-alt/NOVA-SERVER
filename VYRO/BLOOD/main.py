@@ -253,13 +253,37 @@ def telegram_send_document(target, path, caption):
 
 
 def normalize_platform():
-    value = str(CFG.get("platform", "java")).lower()
+    value = str(CFG.get("platform", "java")).strip().lower()
+    aliases = {
+        "جاوا": "java", "minecraft java": "java",
+        "بدراک": "bedrock", "minecraft bedrock": "bedrock",
+        "هر دو": "both", "هر دو پلتفرم": "both", "java + bedrock": "both"
+    }
+    value = aliases.get(value, value)
     return value if value in ("java", "bedrock", "both") else "java"
 
 
+def set_platform(value):
+    value = str(value or "").strip().lower()
+    aliases = {
+        "جاوا": "java", "java": "java",
+        "بدراک": "bedrock", "bedrock": "bedrock",
+        "هر دو": "both", "هر دو پلتفرم": "both", "both": "both",
+        "java + bedrock": "both", "java/bedrock": "both"
+    }
+    selected = aliases.get(value, value)
+    if selected not in ("java", "bedrock", "both"):
+        return False
+    CFG["platform"] = selected
+    save_config()
+    return True
+
+
 def modrinth_search(query=None):
-    if normalize_platform() != "java":
-        return [], "منبع جست‌وجوی فعلی فقط Minecraft Java را پوشش می‌دهد؛ برای Bedrock منبع تأییدشده‌ای تنظیم نشده است."
+    # Modrinth supplies Java projects. In "both" mode keep Java results
+    # and let the Bedrock RSS source contribute its own results separately.
+    if normalize_platform() == "bedrock":
+        return [], None
     kind = str(CFG.get("content_type", "mod")).lower()
     allowed = ("mod", "modpack", "resourcepack", "shader", "datapack")
     if kind not in allowed:
@@ -470,13 +494,17 @@ BUTTON_COMMANDS = {
     "🧱 بدراک": "/bedrock", "بدراک": "/bedrock",
     "📊 وضعیت": "/status", "وضعیت": "/status",
     "⚙️ تنظیمات": "/settings", "⚙️ تنظیمات و راهنما": "/settings", "تنظیمات": "/settings",
-    "🚀 ارسال همین الان": "/post_now", "ارسال همین الان": "/post_now",
+    "🚀 ارسال همین الان": "/post_now", "ارسال همین الان": "/post_now", "ارسال فوری": "/post_now",
     "⏭️ پست بعدی": "/next", "پست بعدی": "/next",
-    "🎮 Java": "/platform java", "Java": "/platform java",
-    "🟩 Bedrock": "/platform bedrock", "Bedrock": "/platform bedrock",
-    "🧱 بدراک": "/bedrock", "بدراک": "/bedrock",
-    "🔀 هر دو": "/platform both", "هر دو": "/platform both",
-    "راهنما": "/help"
+    "🎮 Java": "/platform java", "Java": "/platform java", "جاوا": "/platform java",
+    "🟩 Bedrock": "/platform bedrock", "Bedrock": "/platform bedrock", "بدراک": "/platform bedrock",
+    "🔀 هر دو": "/platform both", "هر دو": "/platform both", "هر دو پلتفرم": "/platform both",
+    "▶️ ویدئو روشن": "/video_on", "ویدئو روشن": "/video_on",
+    "⏸ ویدئو خاموش": "/video_off", "ویدئو خاموش": "/video_off",
+    "🧩 ماد روشن": "/mod_on", "ماد روشن": "/mod_on",
+    "⏸ ماد خاموش": "/mod_off", "ماد خاموش": "/mod_off",
+    "🕘 تاریخچه": "/history", "تاریخچه": "/history",
+    "❔ راهنما": "/help", "راهنما": "/help"
 }
 def rubika_error_detail(data):
     if not isinstance(data, dict):
@@ -824,7 +852,11 @@ def handle_message(text):
                     ["🔎 جست‌وجو", "📋 صف انتشار"],
                     ["🚀 ارسال همین الان", "⏭️ پست بعدی"],
                     ["🎮 Java", "🟩 Bedrock", "🔀 هر دو"],
-                    ["📊 وضعیت", "⚙️ تنظیمات"]
+                    ["🎬 ویدئوها", "🧱 بدراک"],
+                    ["▶️ ویدئو روشن", "⏸ ویدئو خاموش"],
+                    ["🧩 ماد روشن", "⏸ ماد خاموش"],
+                    ["📊 وضعیت", "⚙️ تنظیمات"],
+                    ["🕘 تاریخچه", "❔ راهنما"]
                 ]
             }
             return "KEYBOARD:" + json.dumps(menu, ensure_ascii=False)
@@ -851,16 +883,14 @@ def handle_message(text):
             name, target = active_target()
             return begin_channel_verification(target)
         if command in ("/platform", "/edition", "پلتفرم"):
-            if len(parts) < 2:
-                return "🎮 پلتفرم فعلی: " + platform_label() + "\nبرای تغییر: /platform java یا /platform bedrock یا /platform both"
-            selected = parts[1].lower()
-            aliases = {"بدراک": "bedrock", "bedrock": "bedrock", "جاوا": "java", "java": "java", "هر دو": "both", "both": "both"}
-            selected = aliases.get(selected, selected)
-            if selected not in ("java", "bedrock", "both"):
-                return "گزینه معتبر نیست. فقط java، bedrock یا both را انتخاب کن."
-            CFG["platform"] = selected
-            save_config()
-            return "✅ پلتفرم جست‌وجو روی " + platform_label() + " تنظیم شد."
+            selected_text = " ".join(parts[1:]).strip()
+            if not selected_text:
+                return ("🎮 پلتفرم فعلی: " + platform_label() +
+                        "\nبرای تغییر یکی از این فرمان‌ها را بفرست:\n"
+                        "/platform java\n/platform bedrock\n/platform both")
+            if not set_platform(selected_text):
+                return "گزینه معتبر نیست. فقط Java، Bedrock یا «هر دو» را انتخاب کن."
+            return "✅ پلتفرم ذخیره شد: " + platform_label()
         if command == "/platform_menu":
             return "🎮 انتخاب پلتفرم\n/java — Java\n/platform bedrock — Bedrock\n/platform both — هر دو"
         if command in ("/post_now", "/send_now", "ارسال فوری", "ارسال همین الان"):
