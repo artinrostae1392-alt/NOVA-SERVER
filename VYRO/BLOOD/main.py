@@ -88,6 +88,8 @@ DEFAULT_CONFIG = {
     "post_template": "🧱 {title}\n\n{description}\n\nنسخه: {versions}\nلودر: {loaders}\nدانلود: {url}\n\n#Minecraft #BLOOD",
     "video_template": "🎬 {title}\n{url}\n#Minecraft",
     "auto_publish": False,
+    "auto_video_enabled": True,
+    "auto_mod_enabled": True,
     "attach_files": False,
     "max_download_mb": 80,
     "max_archive_entries": 2500,
@@ -614,6 +616,8 @@ def status_text():
         f"انتشار امروز: {STATE.get('daily_count', 0)} / {CFG.get('max_posts_per_day', 3)}\n"
         f"تاریخچه: {len(STATE.get('history', []))}\n"
         f"انتشار خودکار: {'روشن' if CFG.get('auto_publish') else 'خاموش'}\n"
+        f"ارسال ویدئو: {'روشن' if CFG.get('auto_video_enabled', True) else 'خاموش'}\\n"
+        f"ارسال ماد: {'روشن' if CFG.get('auto_mod_enabled', True) else 'خاموش'}\\n"
         f"ارسال فایل پیوست: {'روشن' if CFG.get('attach_files') else 'خاموش'}"
     )
 
@@ -634,6 +638,9 @@ def settings_text():
         f"کانال: {channel}\n"
         f"خوراک RSS: {rss_count}\n"
         f"انتشار خودکار: {'روشن' if CFG.get('auto_publish') else 'خاموش'}\n"
+        f"ارسال ویدئو: {'روشن' if CFG.get('auto_video_enabled', True) else 'خاموش'}\\n"
+        f"ارسال ماد: {'روشن' if CFG.get('auto_mod_enabled', True) else 'خاموش'}\\n"
+        "دستورات: /video_on /video_off /mod_on /mod_off\\n"
         "تنظیم کانال: /channel شناسه_کانال"
     )
 
@@ -647,7 +654,9 @@ def help_text():
         "/preview شناسه — پیش‌نمایش\n"
         "/approve شناسه — انتشار\n"
         "/status — وضعیت\n"
-        "/settings — تنظیمات"
+        "/settings — تنظیمات\\n"
+        "/video_on یا /video_off — روشن/خاموش ویدئو\\n"
+        "/mod_on یا /mod_off — روشن/خاموش ماد"
     )
 
 def begin_channel_verification(target):
@@ -754,6 +763,16 @@ def handle_message(text):
             return begin_channel_verification(target)
         if command in ("/settings", "تنظیمات"):
             return settings_text()
+        if command in ("/video_on", "/video_off", "/mod_on", "/mod_off", "ویدئو روشن", "ویدئو خاموش", "ماد روشن", "ماد خاموش"):
+            if command in ("/video_on", "/video_off", "ویدئو روشن", "ویدئو خاموش"):
+                enabled = command in ("/video_on", "ویدئو روشن")
+                CFG["auto_video_enabled"] = enabled
+                save_config()
+                return "ارسال خودکار ویدئو " + ("روشن شد." if enabled else "خاموش شد.")
+            enabled = command in ("/mod_on", "ماد روشن")
+            CFG["auto_mod_enabled"] = enabled
+            save_config()
+            return "ارسال خودکار ماد " + ("روشن شد." if enabled else "خاموش شد.")
         if command in ("/status", "وضعیت"):
             return status_text()
         if command in ("/scan", "/search", "جستجو", "جست‌وجو"):
@@ -836,8 +855,8 @@ def __VYRO_SCHEDULE_TICK__():
             LOG.warning("Discovery warnings: %s", errors)
         if not items:
             return
-        videos = [item for item in items if item.get("kind") == "video"][:2]
-        mods = [item for item in items if item.get("kind") == "project"][:2]
+        videos = [item for item in items if item.get("kind") == "video"][:2] if CFG.get("auto_video_enabled", True) else []
+        mods = [item for item in items if item.get("kind") == "project"][:2] if CFG.get("auto_mod_enabled", True) else []
         batch = videos + mods
         if not batch:
             return
