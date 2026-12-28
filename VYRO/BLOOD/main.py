@@ -968,12 +968,14 @@ def __VYRO_SCHEDULE_TICK__():
             LOG.warning("Discovery warnings: %s", errors)
         if not items:
             return
-        videos = [item for item in items if item.get("kind") == "video"][:2] if CFG.get("auto_video_enabled", True) else []
-        mods = [item for item in items if item.get("kind") == "project"][:2] if CFG.get("auto_mod_enabled", True) else []
-        batch = videos + mods
+        platform = normalize_platform()
+        videos = [item for item in items if item.get("kind") == "video"][:2] if platform in ("java", "both") and CFG.get("auto_video_enabled", True) else []
+        mods = [item for item in items if item.get("kind") == "project"][:2] if platform in ("java", "both") and CFG.get("auto_mod_enabled", True) else []
+        bedrock_items = [item for item in items if item.get("kind") == "bedrock"][:2] if platform in ("bedrock", "both") and CFG.get("auto_mod_enabled", True) else []
+        batch = videos + mods + bedrock_items
         if not batch:
             return
-        LOG.info("Scheduled batch: %s videos, %s mods", len(videos), len(mods))
+        LOG.info("Scheduled batch: %s videos, %s Java projects, %s Bedrock posts", len(videos), len(mods), len(bedrock_items))
         for item in batch:
             if not can_publish_now():
                 LOG.warning("Daily publishing limit reached during batch")
