@@ -46,6 +46,7 @@ DEFAULT_CONFIG = {
     "telegram": {"enabled": False, "bot_token": "", "chat_id": ""},
     "rubika": {"enabled": False, "bot_token": "", "chat_id": ""},
     "rss_feeds": [],
+    "bedrock_rss_feeds": [],
     "post_template": "🧱 {title}\n\n{description}\n\nنسخه: {versions}\nلودر: {loaders}\nدانلود: {url}\n\n#Minecraft #BLOOD",
     "video_template": "🎬 {title}\n{url}\n#Minecraft",
     "auto_publish": False,
@@ -279,9 +280,9 @@ def make_project_candidate(hit):
     return vals
 
 
-def rss_candidates():
+def rss_candidates(feed_key="rss_feeds", content_kind="video"):
     found = []
-    feeds = CFG.get("rss_feeds", [])
+    feeds = CFG.get(feed_key, [])
     if not isinstance(feeds, list):
         return found
     for feed_url in feeds[:20]:
@@ -307,8 +308,11 @@ def rss_candidates():
                 found.append({
                     "id": fp[:16], "fingerprint": fp, "title": title[:180],
                     "description": "محتوای تازه از خوراک RSS تنظیم‌شده.",
-                    "versions": "—", "loaders": "—", "url": link,
-                    "project_url": link, "source": "RSS", "kind": "video"
+                    "versions": "Bedrock" if content_kind == "bedrock" else "—",
+                    "loaders": "Bedrock" if content_kind == "bedrock" else "—",
+                    "url": link, "project_url": link,
+                    "source": "Bedrock RSS" if content_kind == "bedrock" else "RSS",
+                    "kind": content_kind
                 })
         except Exception:
             LOG.exception("RSS feed failed: %s", feed_url)
@@ -349,8 +353,12 @@ def discover_candidates(include_rss=True):
     except Exception as exc:
         LOG.exception("Modrinth search failed")
         errors.append("Modrinth: " + str(exc))
+    platform = normalize_platform()
     if include_rss:
-        candidates.extend(rss_candidates())
+        if platform in ("java", "both"):
+            candidates.extend(rss_candidates("rss_feeds", "video"))
+        if platform in ("bedrock", "both"):
+            candidates.extend(rss_candidates("bedrock_rss_feeds", "bedrock"))
     unique, output = set(), []
     for item in candidates:
         fp = item.get("fingerprint")
@@ -373,16 +381,32 @@ def telegram_send(target, text):
     return True, "Telegram: sent"
 
 
-def rubika_send(target, text):
+def rubika_request(target, method, payload):
     token = target.get("bot_token", "")
+    if not token:
+        raise RuntimeError("توکن روبیکا تنظیم نشده است.")
+    return http_json("POST", f"https://botapi.rubika.ir/v3/{token}/{method}", json=payload)
+
+
+def rubika_send(target, text):
     chat_id = target.get("chat_id", "")
-    if not token or not chat_id:
+    if not chat_id:
         return False, "تنظیمات مقصد روبیکا ناقص است."
-    data = http_json("POST", f"https://botapi.rubika.ir/v3/{token}/sendMessage",
-                     json={"chat_id": chat_id, "text": text})
+    data = rubika_request(target, "sendMessage", {"chat_id": chat_id, "text": text})
     if str(data.get("status", "")).upper() != "OK":
         return False, str(data.get("status_det") or "Rubika rejected the message")
     return True, "Rubika: sent"
+
+
+def rubika_send_file(target, path, caption):
+    # Uses the documented sendFile method contract; success is only reported on API status OK.
+    chat_id = target.get("chat_id", "")
+    if not chat_id:
+        return False, "تنظیمات مقصد روبیکا ناقص است."
+    data = rubika_request(target, "sendFile", {"chat_id": chat_id, "path_file": str(path), "text": caption[:900]})
+    if str(data.get("status", "")).upper() != "OK":
+        return False, str(data.get("status_det") or "Rubika sendFile rejected the file")
+    return True, "Rubika: file sent"
 
 
 def enabled_targets():
@@ -425,9 +449,9 @@ def publish_item(item, force=False):
         try:
             if attachment and name == "telegram":
                 ok, detail = telegram_send_document(target, attachment, message)
+            elif attachment and name == "rubika":
+                ok, detail = rubika_send_file(target, attachment, message)
             else:
-                # Rubika receives the verified download URL in the caption; its raw
-                # Bot API file-upload contract is not assumed to accept this device path.
                 ok, detail = telegram_send(target, message) if name == "telegram" else rubika_send(target, message)
             results.append(detail)
             success_count += int(ok)
@@ -597,8 +621,11 @@ def handle_message(text):
                 for x in reversed(rows)
             )
         if command == "/videos":
-            items = [x for x in rss_candidates() if x.get("kind") == "video"]
+            items = [x for x in rss_candidates("rss_feeds", "video") if x.get("kind") == "video"]
             return "\n\n".join(x["title"] + "\n" + x["url"] for x in items[:10]) if items else "موردی از RSS پیدا نشد."
+        if command == "/bedrock":
+            items = rss_candidates("bedrock_rss_feeds", "bedrock")
+            return "\n\n".join(x["title"] + "\n" + x["url"] for x in items[:10]) if items else "موردی از خوراک Bedrock پیدا نشد."
         return "دستور ناشناخته است. /help را بفرست."
     except requests.RequestException as exc:
         LOG.exception("Network error")
