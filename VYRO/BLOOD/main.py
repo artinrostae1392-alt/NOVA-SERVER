@@ -504,7 +504,15 @@ BUTTON_COMMANDS = {
     "🧩 ماد روشن": "/mod_on", "ماد روشن": "/mod_on",
     "⏸ ماد خاموش": "/mod_off", "ماد خاموش": "/mod_off",
     "🕘 تاریخچه": "/history", "تاریخچه": "/history",
-    "❔ راهنما": "/help", "راهنما": "/help"
+    "❔ راهنما": "/help", "راهنما": "/help",
+    # Also accept callback/button identifiers if the host sends IDs instead of labels.
+    "blood_scan": "/scan", "blood_queue": "/queue",
+    "blood_videos": "/videos", "blood_bedrock": "/bedrock",
+    "blood_status": "/status", "blood_settings": "/settings",
+    "blood_post_now": "/post_now", "blood_next": "/next",
+    "blood_java": "/platform java",
+    "blood_bedrock_platform": "/platform bedrock",
+    "blood_both": "/platform both"
 }
 def rubika_error_detail(data):
     if not isinstance(data, dict):
