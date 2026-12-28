@@ -90,7 +90,7 @@ DEFAULT_CONFIG = {
     "auto_publish": False,
     "auto_video_enabled": True,
     "auto_mod_enabled": True,
-    "attach_files": False,
+    "attach_files": True,
     "max_download_mb": 80,
     "max_archive_entries": 2500,
     "min_hours_between_posts": 0,
@@ -201,8 +201,9 @@ def download_project_file(item):
 
 def inspect_download(path):
     """Conservative static archive screening, not an antivirus verdict."""
+    # The outer JAR is the expected mod package; inspect its archive contents.
     dangerous = (".exe", ".dll", ".bat", ".cmd", ".ps1", ".sh", ".msi",
-                 ".scr", ".com", ".vbs", ".apk", ".jar")
+                 ".scr", ".com", ".vbs", ".apk")
     max_entries = max(1, min(10000, int(CFG.get("max_archive_entries", 2500))))
     if not zipfile.is_zipfile(path):
         return False, "ساختار فایل ZIP/JAR قابل بررسی نیست؛ انتشار فایل متوقف شد."
@@ -233,6 +234,47 @@ def inspect_download(path):
     except (OSError, zipfile.BadZipFile, RuntimeError) as exc:
         return False, "آرشیو قابل بررسی نیست: " + str(exc)
     return True, "بررسی ساختار آرشیو موفق بود؛ این نتیجه تضمین پاک‌بودن از بدافزار نیست."
+
+
+def download_project_image(item):
+    url = str(item.get("image_url") or "")
+    parsed = urlparse(url)
+    if parsed.scheme != "https" or parsed.hostname not in ("cdn.modrinth.com", "images.modrinth.com"):
+        return None
+    response = SESSION.get(url, timeout=25)
+    response.raise_for_status()
+    content_type = response.headers.get("Content-Type", "").split(";")[0].lower()
+    extensions = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif"}
+    if content_type not in extensions or len(response.content) > 10 * 1024 * 1024 or not response.content:
+        return None
+    folder = ROOT / "downloads"
+    folder.mkdir(exist_ok=True)
+    target = folder / (str(item.get("fingerprint", "image"))[:16] + extensions[content_type])
+    target.write_bytes(response.content)
+    return target
+
+
+def telegram_send_photo(target, path, caption):
+    token, chat_id = target.get("bot_token", ""), target.get("chat_id", "")
+    if not token or not chat_id:
+        return False, "تنظیمات مقصد تلگرام ناقص است."
+    endpoint = f"https://api.telegram.org/bot{token}/sendPhoto"
+    with path.open("rb") as stream:
+        response = SESSION.post(endpoint, data={"chat_id": chat_id, "caption": caption[:900]},
+            files={"photo": (path.name, stream, mimetypes.guess_type(path.name)[0] or "image/jpeg")}, timeout=60)
+    response.raise_for_status()
+    data = response.json()
+    return bool(data.get("ok")), "Telegram: photo sent" if data.get("ok") else str(data.get("description", "Telegram rejected photo"))
+
+
+def rubika_send_image(target, path, caption):
+    chat_id = target.get("chat_id", "")
+    if not chat_id:
+        return False, "تنظیمات مقصد روبیکا ناقص است."
+    data = rubika_request(target, "sendImage", {"chat_id": chat_id, "path_file": str(path), "text": caption[:900]})
+    if not isinstance(data, dict) or str(data.get("status", "")).upper() != "OK":
+        return False, rubika_error_detail(data)
+    return True, "Rubika: image sent"
 
 
 def telegram_send_document(target, path, caption):
@@ -336,10 +378,16 @@ def make_project_candidate(hit):
     file_info = primary or (files[0] if files else None)
     if not file_info or not safe_https_url(file_info.get("url")):
         return None
+    title = str(hit.get("title") or "Minecraft project")[:180]
+    # Skip technical dependencies and libraries in the general mod feed.
+    if re.search(r"\b(api|library|libraries|core|framework|dependency|dependencies)\b", title, re.I):
+        return None
     vals = {
         "id": project_id,
-        "title": str(hit.get("title") or "Minecraft project")[:180],
-        "description": str(hit.get("description") or "بدون توضیحات")[:700],
+        "title": title,
+        "description": str(hit.get("description") or "")[:700],
+        "description_fa": "",
+        "image_url": str(hit.get("icon_url") or ""),
         "versions": ", ".join(version.get("game_versions") or []) or "نامشخص",
         "loaders": ", ".join(version.get("loaders") or []) or "نامشخص",
         "url": file_info["url"],
@@ -406,13 +454,43 @@ def rss_candidates(feed_key="rss_feeds", content_kind="video"):
     return found
 
 
-def render_candidate(item):
-    template_key = "video_template" if item.get("kind") == "video" else "post_template"
-    template = (STATE.get("video_caption") if item.get("kind") == "video" else STATE.get("mod_caption")) or CFG.get(template_key) or DEFAULT_CONFIG[template_key]
+def translate_description_fa(text_value):
+    text_value = re.sub(r"<[^>]+>", " ", str(text_value or "")).strip()
+    if not text_value:
+        return "توضیحات سازنده برای این محتوا ثبت نشده است."
     try:
-        return template.format(**item)
+        response = SESSION.get(
+            "https://api.mymemory.translated.net/get",
+            params={"q": text_value[:900], "langpair": "en|fa"},
+            timeout=12
+        )
+        response.raise_for_status()
+        translated = response.json().get("responseData", {}).get("translatedText", "")
+        translated = re.sub(r"<[^>]+>", "", str(translated)).strip()
+        if translated and "MYMEMORY WARNING" not in translated.upper():
+            return translated[:1200]
+    except Exception:
+        LOG.exception("Persian description translation failed")
+    return "ترجمهٔ فارسی توضیحات در حال حاضر در دسترس نیست."
+
+
+def render_candidate(item):
+    if item.get("kind") == "project" and not item.get("description_fa"):
+        item["description_fa"] = translate_description_fa(item.get("description", ""))
+    values = dict(item)
+    values["description"] = item.get("description_fa") or "توضیحات فارسی در دسترس نیست."
+    values["title"] = item.get("title", "Minecraft")
+    values["versions"] = item.get("versions", "نامشخص")
+    values["loaders"] = item.get("loaders", "نامشخص")
+    template = (
+        "🧱 {title}\n\n📝 توضیحات: {description}\n\n🎮 نسخه ماینکرفت: {versions}\n⚙️ لودر: {loaders}\n\n#Minecraft #BLOOD"
+        if item.get("kind") == "project"
+        else CFG.get("video_template", DEFAULT_CONFIG["video_template"])
+    )
+    try:
+        return template.format(**values)
     except (KeyError, ValueError, IndexError):
-        return item.get("title", "Minecraft") + "\n" + item.get("url", "")
+        return item.get("title", "Minecraft")
 
 
 def remember_seen(item):
@@ -512,7 +590,11 @@ BUTTON_COMMANDS = {
     "blood_post_now": "/post_now", "blood_next": "/next",
     "blood_java": "/platform java",
     "blood_bedrock_platform": "/platform bedrock",
-    "blood_both": "/platform both"
+    "blood_both": "/platform both",
+    "ارسال": "/post_now", "ارسال پست": "/post_now",
+    "شروع": "/start", "منو": "/start", "منوی اصلی": "/start",
+    "فهرست": "/help", "پست فوری": "/post_now", "انتشار فوری": "/post_now",
+    "تنظیمات و راهنما": "/settings", "مادها": "/scan"
 }
 def rubika_error_detail(data):
     if not isinstance(data, dict):
@@ -576,7 +658,13 @@ def publish_item(item, force=False):
         return False, "هیچ مقصد فعالی تنظیم نشده است."
     message = render_candidate(item)
     attachment = None
-    if CFG.get("attach_files", False) and item.get("kind") == "project":
+    image_attachment = None
+    if item.get("kind") == "project":
+        try:
+            image_attachment = download_project_image(item)
+        except Exception:
+            LOG.exception("Project cover image download failed")
+    if CFG.get("attach_files", True) and item.get("kind") == "project":
         try:
             attachment, file_hash = download_project_file(item)
             clean, scan_detail = inspect_download(attachment)
@@ -595,22 +683,43 @@ def publish_item(item, force=False):
     success_count = 0
     for name, target in targets:
         try:
-            if attachment and name == "telegram":
-                ok, detail = telegram_send_document(target, attachment, message)
-            elif attachment and name == "rubika":
-                ok, detail = rubika_send_file(target, attachment, message)
+            if image_attachment:
+                photo_ok, photo_detail = (
+                    telegram_send_photo(target, image_attachment, message)
+                    if name == "telegram" else rubika_send_image(target, image_attachment, message)
+                )
+                results.append(photo_detail)
+                if not photo_ok:
+                    continue
+                if attachment:
+                    file_ok, file_detail = (
+                        telegram_send_document(target, attachment, "📦 فایل ماد: " + item.get("title", "Minecraft"))
+                        if name == "telegram" else rubika_send_file(target, attachment, "📦 فایل ماد: " + item.get("title", "Minecraft"))
+                    )
+                    results.append(file_detail)
+                    success_count += int(file_ok)
+                else:
+                    success_count += 1
+            elif attachment:
+                ok, detail = (
+                    telegram_send_document(target, attachment, message)
+                    if name == "telegram" else rubika_send_file(target, attachment, message)
+                )
+                results.append(detail)
+                success_count += int(ok)
             else:
                 ok, detail = telegram_send(target, message) if name == "telegram" else rubika_send(target, message)
-            results.append(detail)
-            success_count += int(ok)
+                results.append(detail)
+                success_count += int(ok)
         except Exception as exc:
             LOG.exception("%s publishing failed", name)
             results.append(name + ": " + str(exc))
-    if attachment:
-        try:
-            attachment.unlink(missing_ok=True)
-        except OSError:
-            LOG.warning("Could not remove temporary download: %s", attachment)
+    for temporary_file in (attachment, image_attachment):
+        if temporary_file:
+            try:
+                temporary_file.unlink(missing_ok=True)
+            except OSError:
+                LOG.warning("Could not remove temporary download: %s", temporary_file)
     if success_count:
         STATE["last_post"] = time.time()
         STATE["daily_count"] = STATE.get("daily_count", 0) + 1
@@ -797,6 +906,9 @@ def handle_message(text):
     parts = raw.split()
     command = parts[0].lower() if parts else ""
     try:
+        if not CFG.get("attach_files", False):
+            CFG["attach_files"] = True
+            save_config()
         # Ignore channel-originated updates before parsing commands or verification codes.
         incoming_chat = str(globals().get("CHAT_ID", "") or "")
         _, publish_target = active_target()
@@ -990,7 +1102,9 @@ def handle_message(text):
         if command == "/bedrock":
             items = rss_candidates("bedrock_rss_feeds", "bedrock")
             return "\n\n".join(x["title"] + "\n" + x["url"] for x in items[:10]) if items else "موردی از خوراک Bedrock پیدا نشد."
-        return "دستور ناشناخته است. /help را بفرست."
+        if raw.startswith("/"):
+            return "این دستور شناخته‌شده نیست. /help را برای فهرست فرمان‌ها بفرست."
+        return ""
     except requests.RequestException as exc:
         LOG.exception("Network error")
         return "خطای ارتباط با سرویس: " + str(exc)
