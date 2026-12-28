@@ -24,7 +24,11 @@ from datetime import datetime, timezone
 from urllib.parse import urlparse
 import requests
 
-ROOT = Path(__file__).resolve().parent
+try:
+    ROOT = Path(__file__).resolve().parent
+except NameError:
+    # Embedded Python runners may not define __file__.
+    ROOT = Path.cwd().resolve()
 CONFIG_PATH = ROOT / "config.json"
 STATE_PATH = ROOT / "state.json"
 LOG_PATH = ROOT / "blood.log"
