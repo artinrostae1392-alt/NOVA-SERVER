@@ -1,42 +1,635 @@
-BUTTON_COMMANDS = {
-    "🔎 جست‌وجو": "/scan", "جست‌وجو": "/scan", "جستجو": "/scan",
-    "📋 صف انتشار": "/queue", "صف انتشار": "/queue", "صف": "/queue",
-    "🎬 ویدئوها": "/videos", "ویدئوها": "/videos",
-    "🧱 بدراک": "/bedrock", "بدراک": "/bedrock",
-    "📊 وضعیت": "/status", "وضعیت": "/status",
-    "⚙️ تنظیمات": "/settings", "⚙️ تنظیمات و راهنما": "/settings", "تنظیمات": "/settings",
-    "🚀 ارسال همین الان": "/post_now", "ارسال همین الان": "/post_now", "ارسال فوری": "/post_now",
-    "⏭️ پست بعدی": "/next", "پست بعدی": "/next",
-    "🎮 Java": "/platform java", "Java": "/platform java", "جاوا": "/platform java",
-    "🟩 Bedrock": "/platform bedrock", "Bedrock": "/platform bedrock", "بدراک": "/platform bedrock",
-    "🔀 هر دو": "/platform both", "هر دو": "/platform both", "هر دو پلتفرم": "/platform both",
-    "▶️ ویدئو روشن": "/video_on", "ویدئو روشن": "/video_on",
-    "⏸ ویدئو خاموش": "/video_off", "ویدئو خاموش": "/video_off",
-    "🧩 ماد روشن": "/mod_on", "ماد روشن": "/mod_on",
-    "⏸ ماد خاموش": "/mod_off", "ماد خاموش": "/mod_off",
-    "🕘 تاریخچه": "/history", "تاریخچه": "/history",
-    "❔ راهنما": "/help", "راهنما": "/help",
-    # Also accept callback/button identifiers if the host sends IDs instead of labels.
-    "blood_scan": "/scan", "blood_queue": "/queue",
-    "blood_videos": "/videos", "blood_bedrock": "/bedrock",
-    "blood_status": "/status", "blood_settings": "/settings",
-    "blood_post_now": "/post_now", "blood_next": "/next",
-    "blood_java": "/platform java",
-    "blood_bedrock_platform": "/platform bedrock",
-    "blood_both": "/platform both",
-    "ارسال": "/post_now", "ارسال پست": "/post_now",
-    "شروع": "/start", "منو": "/start", "منوی اصلی": "/start",
-    "فهرست": "/help", "پست فوری": "/post_now", "انتشار فوری": "/post_now",
-    "تنظیمات و راهنما": "/settings", "مادها": "/scan"
+# -*- coding: utf-8 -*-
+"""BLOOD - VYRO-compatible Minecraft content discovery and publisher.
 
-    "🔎 جست‌وجوی مود": "/scan", "🎬 فهرست ویدئوها": "/videos",
-    "🧱 محتوای Bedrock": "/bedrock", "📊 وضعیت ربات": "/status",
-    "🚀 انتشار فوری": "/post_now", "⏭️ زمان پست بعدی": "/next",
-    "🎮 انتخاب Java": "/platform java", "🟩 انتخاب Bedrock": "/platform bedrock",
-    "🔀 هر دو پلتفرم": "/platform both",
-    "▶️ روشن‌کردن ویدئو": "/video_on", "⏸ خاموش‌کردن ویدئو": "/video_off",
-    "🧩 روشن‌کردن مود": "/mod_on", "⏸ خاموش‌کردن مود": "/mod_off",
-    "❔ راهنمای دستورات": "/help", "🏠 منوی اصلی": "/start",
+VYRO integration:
+  handle_message(text) -> str
+  __VYRO_SCHEDULE_TICK__() -> None
+
+The script creates config.json and state.json on first run.
+Supported discovery source: Modrinth API (Minecraft Java projects).
+RSS feeds are supported for link-only video/content announcements.
+Publishing: Telegram Bot API and Rubika Bot API v3 (text + source link).
+No credentials are embedded in this source. Automatic publishing is OFF by default.
+"""
+import json
+import logging
+import re
+import time
+import hashlib
+import secrets
+import mimetypes
+import zipfile
+import tempfile
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from datetime import datetime, timezone
+from urllib.parse import urlparse
+import requests
+
+def choose_data_directory():
+    """Choose a writable persistent directory; embedded hosts may expose / as read-only."""
+    candidates = []
+    try:
+        candidates.append(Path(__file__).resolve().parent / "BLOOD_DATA")
+    except NameError:
+        pass
+    try:
+        candidates.append(Path.home() / ".blood")
+    except Exception:
+        pass
+    try:
+        candidates.append(Path.cwd() / "BLOOD_DATA")
+    except Exception:
+        pass
+    candidates.append(Path(tempfile.gettempdir()) / "BLOOD_DATA")
+    for folder in candidates:
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            probe = folder / ".write_test"
+            probe.write_text("ok", encoding="utf-8")
+            probe.unlink()
+            return folder
+        except (OSError, PermissionError):
+            continue
+    # Last-resort in-memory operation is not possible for persistent state;
+    # use a temp directory and let the host report a clear error if it is unavailable.
+    return Path(tempfile.gettempdir())
+
+
+ROOT = choose_data_directory()
+CONFIG_PATH = ROOT / "config.json"
+STATE_PATH = ROOT / "state.json"
+LOG_PATH = ROOT / "blood.log"
+_handlers = [logging.StreamHandler()]
+try:
+    _handlers.insert(0, logging.FileHandler(str(LOG_PATH), encoding="utf-8"))
+except OSError:
+    pass
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", handlers=_handlers)
+LOG = logging.getLogger("BLOOD")
+SESSION = requests.Session()
+SESSION.headers.update({"User-Agent": "BLOOD-VYRO/2.0"})
+MODRINTH = "https://api.modrinth.com/v2"
+RUNTIME_TOKEN = str(globals().get("BOT_TOKEN", "") or "")
+RUNTIME_PLATFORM = str(globals().get("BOT_PLATFORM", "rubika") or "rubika").lower()
+
+DEFAULT_CONFIG = {
+    "platform": "java",
+    "content_type": "mod",
+    "minecraft_version": "1.20.1",
+    "loader": "fabric",
+    "search_query": "",
+    "sort": "newest",
+    "result_limit": 10,
+    "telegram": {"enabled": False, "bot_token": "", "chat_id": ""},
+    "rubika": {"enabled": False, "bot_token": "", "chat_id": ""},
+    "rss_feeds": ["https://www.youtube.com/feeds/videos.xml?channel_id=UC1sELGmy5jp5fQUugmuYlXQ"],
+    "bedrock_rss_feeds": ["https://mcpedl.com/feed/"],
+    "post_template": "🧱 {title}\n\n{description}\n\nنسخه: {versions}\nلودر: {loaders}\nدانلود: {url}\n\n#Minecraft #BLOOD",
+    "video_template": "🎬 {title}\n{url}\n#Minecraft",
+    "auto_publish": False,
+    "auto_video_enabled": True,
+    "auto_mod_enabled": True,
+    "attach_files": True,
+    "max_download_mb": 80,
+    "max_archive_entries": 2500,
+    "min_hours_between_posts": 0,
+    "max_posts_per_day": 48,
+    "publish_days": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+    "publish_hours": [],
+    "timezone": "local"
+}
+DEFAULT_STATE = {
+    "seen": [], "pending": {}, "history": [],
+    "last_post": 0, "day": "", "daily_count": 0,
+    "last_scheduler_minute": "", "channel_verified": False, "verify_code": "", "verify_expires": 0, "setup_step": "", "last_auto_cycle": 0, "video_caption": "", "mod_caption": "", "file_caption": ""
+}
+
+
+def load_json(path, default):
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+        return value if isinstance(value, dict) else default.copy()
+    except (OSError, ValueError):
+        return default.copy()
+
+
+def atomic_save(path, value):
+    temp = path.with_suffix(path.suffix + ".tmp")
+    temp.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
+    temp.replace(path)
+
+
+if not CONFIG_PATH.exists():
+    atomic_save(CONFIG_PATH, DEFAULT_CONFIG)
+CFG = load_json(CONFIG_PATH, DEFAULT_CONFIG)
+STATE = load_json(STATE_PATH, DEFAULT_STATE)
+for key, value in DEFAULT_CONFIG.items():
+    CFG.setdefault(key, value)
+if not isinstance(CFG.get("rss_feeds"), list) or not CFG.get("rss_feeds"):
+    CFG["rss_feeds"] = list(DEFAULT_CONFIG["rss_feeds"])
+for key, value in DEFAULT_STATE.items():
+    STATE.setdefault(key, value)
+if not isinstance(CFG.get("bedrock_rss_feeds"), list) or not CFG.get("bedrock_rss_feeds"):
+    CFG["bedrock_rss_feeds"] = list(DEFAULT_CONFIG["bedrock_rss_feeds"])
+
+if RUNTIME_TOKEN:
+    if "rubika" in RUNTIME_PLATFORM or "روبیکا" in RUNTIME_PLATFORM:
+        CFG.setdefault("rubika", {}).update({"enabled": True, "bot_token": RUNTIME_TOKEN})
+    elif "telegram" in RUNTIME_PLATFORM:
+        CFG.setdefault("telegram", {}).update({"enabled": True, "bot_token": RUNTIME_TOKEN})
+
+
+def save_state():
+    atomic_save(STATE_PATH, STATE)
+
+
+def save_config():
+    atomic_save(CONFIG_PATH, CFG)
+
+
+def http_json(method, url, **kwargs):
+    kwargs.setdefault("timeout", 25)
+    response = SESSION.request(method, url, **kwargs)
+    response.raise_for_status()
+    try:
+        data = response.json()
+    except ValueError:
+        raise RuntimeError("پاسخ سرویس JSON معتبر نیست.")
+    return data
+
+
+def safe_https_url(value):
+    parsed = urlparse(value or "")
+    return parsed.scheme == "https" and bool(parsed.hostname)
+
+
+def download_project_file(item):
+    """Download only from Modrinth's official CDN; never unpack or execute content."""
+    parsed = urlparse(item.get("url", ""))
+    if parsed.scheme != "https" or parsed.hostname not in ("cdn.modrinth.com", "modrinth.com"):
+        raise RuntimeError("دامنه فایل دانلودی مجاز نیست.")
+    max_bytes = max(1, min(500, int(CFG.get("max_download_mb", 80)))) * 1024 * 1024
+    folder = ROOT / "downloads"
+    folder.mkdir(exist_ok=True)
+    name = Path(item.get("file_name") or "minecraft-content.jar").name
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", name)[:120] or "content.bin"
+    target = folder / (item.get("fingerprint", "")[:16] + "_" + name)
+    digest = hashlib.sha256()
+    total = 0
+    response = SESSION.get(item["url"], stream=True, timeout=40)
+    response.raise_for_status()
+    length = response.headers.get("Content-Length")
+    if length and int(length) > max_bytes:
+        raise RuntimeError("حجم فایل از سقف مجاز بیشتر است.")
+    with target.open("wb") as stream:
+        for chunk in response.iter_content(64 * 1024):
+            if not chunk:
+                continue
+            total += len(chunk)
+            if total > max_bytes:
+                stream.close()
+                target.unlink(missing_ok=True)
+                raise RuntimeError("حجم فایل از سقف مجاز بیشتر است.")
+            digest.update(chunk)
+            stream.write(chunk)
+    if total == 0:
+        target.unlink(missing_ok=True)
+        raise RuntimeError("فایل دانلودشده خالی است.")
+    return target, digest.hexdigest()
+
+
+def inspect_download(path):
+    """Conservative static archive screening, not an antivirus verdict."""
+    # The outer JAR is the expected mod package; inspect its archive contents.
+    dangerous = (".exe", ".dll", ".bat", ".cmd", ".ps1", ".sh", ".msi",
+                 ".scr", ".com", ".vbs", ".apk")
+    max_entries = max(1, min(10000, int(CFG.get("max_archive_entries", 2500))))
+    if not zipfile.is_zipfile(path):
+        return False, "ساختار فایل ZIP/JAR قابل بررسی نیست؛ انتشار فایل متوقف شد."
+    try:
+        with zipfile.ZipFile(path, "r") as archive:
+            entries = archive.infolist()
+            if len(entries) > max_entries:
+                return False, "تعداد فایل‌های داخل آرشیو غیرعادی و بیش از حد مجاز است."
+            total_uncompressed = 0
+            for entry in entries:
+                normalized = entry.filename.replace("\\", "/")
+                if normalized.startswith("/") or re.match(r"^[A-Za-z]:", normalized):
+                    return False, "مسیر غیرمجاز داخل آرشیو شناسایی شد."
+                if any(part == ".." for part in normalized.split("/")):
+                    return False, "مسیر خروج از پوشه داخل آرشیو شناسایی شد."
+                if normalized.lower().endswith(dangerous):
+                    return False, "فایل اجرایی/اسکریپتی غیرمنتظره داخل آرشیو شناسایی شد."
+                total_uncompressed += entry.file_size
+                if total_uncompressed > 300 * 1024 * 1024:
+                    return False, "حجم بازشده آرشیو بیش از سقف بررسی است."
+                if entry.file_size > 5 * 1024 * 1024 and entry.compress_size == 0:
+                    return False, "نسبت فشرده‌سازی مشکوک است."
+                if entry.compress_size and entry.file_size / entry.compress_size > 200:
+                    return False, "احتمال آرشیو فشرده‌سازی‌شده غیرعادی وجود دارد."
+            bad = archive.testzip()
+            if bad:
+                return False, "خرابی CRC در یکی از فایل‌های آرشیو تشخیص داده شد."
+    except (OSError, zipfile.BadZipFile, RuntimeError) as exc:
+        return False, "آرشیو قابل بررسی نیست: " + str(exc)
+    return True, "بررسی ساختار آرشیو موفق بود؛ این نتیجه تضمین پاک‌بودن از بدافزار نیست."
+
+
+def download_project_image(item):
+    url = str(item.get("image_url") or "")
+    parsed = urlparse(url)
+    if parsed.scheme != "https" or parsed.hostname not in ("cdn.modrinth.com", "images.modrinth.com"):
+        return None
+    response = SESSION.get(url, timeout=25)
+    response.raise_for_status()
+    content_type = response.headers.get("Content-Type", "").split(";")[0].lower()
+    extensions = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif"}
+    if content_type not in extensions or len(response.content) > 10 * 1024 * 1024 or not response.content:
+        return None
+    folder = ROOT / "downloads"
+    folder.mkdir(exist_ok=True)
+    target = folder / (str(item.get("fingerprint", "image"))[:16] + extensions[content_type])
+    target.write_bytes(response.content)
+    return target
+
+
+def telegram_send_photo(target, path, caption):
+    token, chat_id = target.get("bot_token", ""), target.get("chat_id", "")
+    if not token or not chat_id:
+        return False, "تنظیمات مقصد تلگرام ناقص است."
+    endpoint = f"https://api.telegram.org/bot{token}/sendPhoto"
+    with path.open("rb") as stream:
+        response = SESSION.post(endpoint, data={"chat_id": chat_id, "caption": caption[:900]},
+            files={"photo": (path.name, stream, mimetypes.guess_type(path.name)[0] or "image/jpeg")}, timeout=60)
+    response.raise_for_status()
+    data = response.json()
+    return bool(data.get("ok")), "Telegram: photo sent" if data.get("ok") else str(data.get("description", "Telegram rejected photo"))
+
+
+def rubika_send_image(target, path, caption):
+    chat_id = target.get("chat_id", "")
+    if not chat_id:
+        return False, "تنظیمات مقصد روبیکا ناقص است."
+    try:
+        file_id, detail = rubika_upload_file(target, path, "Image")
+        if not file_id:
+            return False, detail
+        data = rubika_request(target, "sendImage", {
+            "chat_id": chat_id,
+            "file_id": file_id,
+            "text": caption[:900]
+        })
+    except Exception as exc:
+        return False, "خطای ارسال تصویر روبیکا: " + str(exc)
+    if not isinstance(data, dict) or str(data.get("status", "")).upper() != "OK":
+        return False, rubika_error_detail(data)
+    return True, "Rubika: image sent"
+
+
+def telegram_send_document(target, path, caption):
+    token, chat_id = target.get("bot_token", ""), target.get("chat_id", "")
+    if not token or not chat_id:
+        return False, "تنظیمات مقصد تلگرام ناقص است."
+    endpoint = f"https://api.telegram.org/bot{token}/sendDocument"
+    with path.open("rb") as stream:
+        response = SESSION.post(endpoint,
+            data={"chat_id": chat_id, "caption": caption[:900]},
+            files={"document": (path.name, stream,
+                    mimetypes.guess_type(path.name)[0] or "application/octet-stream")},
+            timeout=90)
+    response.raise_for_status()
+    data = response.json()
+    return (bool(data.get("ok")), "Telegram: document sent" if data.get("ok")
+            else str(data.get("description", "Telegram rejected document")))
+
+
+def normalize_platform():
+    value = str(CFG.get("platform", "java")).strip().lower()
+    aliases = {
+        "جاوا": "java", "minecraft java": "java",
+        "بدراک": "bedrock", "minecraft bedrock": "bedrock",
+        "هر دو": "both", "هر دو پلتفرم": "both", "java + bedrock": "both"
+    }
+    value = aliases.get(value, value)
+    return value if value in ("java", "bedrock", "both") else "java"
+
+
+def set_platform(value):
+    value = str(value or "").strip().lower()
+    aliases = {
+        "جاوا": "java", "java": "java",
+        "بدراک": "bedrock", "bedrock": "bedrock",
+        "هر دو": "both", "هر دو پلتفرم": "both", "both": "both",
+        "java + bedrock": "both", "java/bedrock": "both"
+    }
+    selected = aliases.get(value, value)
+    if selected not in ("java", "bedrock", "both"):
+        return False
+    CFG["platform"] = selected
+    save_config()
+    return True
+
+
+def modrinth_search(query=None):
+    # Modrinth supplies Java projects. In "both" mode keep Java results
+    # and let the Bedrock RSS source contribute its own results separately.
+    if normalize_platform() == "bedrock":
+        return [], None
+    kind = str(CFG.get("content_type", "mod")).lower()
+    allowed = ("mod", "modpack", "resourcepack", "shader", "datapack")
+    if kind not in allowed:
+        return [], "نوع محتوا معتبر نیست. گزینه‌ها: " + ", ".join(allowed)
+    facets = [[f"project_type:{kind}"]]
+    version = str(CFG.get("minecraft_version", "")).strip()
+    loader = str(CFG.get("loader", "any")).lower()
+    if version:
+        facets.append([f"versions:{version}"])
+    valid_loaders = ("fabric", "forge", "neoforge", "quilt")
+    if kind == "mod" and loader != "any":
+        if loader not in valid_loaders:
+            return [], "لودر معتبر نیست."
+        facets.append([f"categories:{loader}"])
+    sort = CFG.get("sort", "downloads")
+    if sort not in ("relevance", "downloads", "follows", "newest", "updated"):
+        sort = "downloads"
+    limit = max(1, min(50, int(CFG.get("result_limit", 20))))
+    data = http_json("GET", MODRINTH + "/search", params={
+        "query": str(query if query is not None else CFG.get("search_query", "")).strip(),
+        "facets": json.dumps(facets),
+        "index": sort,
+        "limit": limit
+    })
+    return data.get("hits", []), None
+
+
+def get_project_version(project_id):
+    params = {}
+    version = str(CFG.get("minecraft_version", "")).strip()
+    loader = str(CFG.get("loader", "any")).lower()
+    if version:
+        params["game_versions"] = json.dumps([version])
+    if loader != "any":
+        params["loaders"] = json.dumps([loader])
+    versions = http_json("GET", MODRINTH + "/project/" + project_id + "/version",
+                         params=params)
+    return versions[0] if versions else None
+
+
+def make_project_candidate(hit):
+    project_id = hit.get("project_id") or hit.get("id")
+    if not project_id:
+        return None
+    version = get_project_version(project_id)
+    if not version:
+        return None
+    files = version.get("files") or []
+    primary = next((item for item in files if item.get("primary")), None)
+    file_info = primary or (files[0] if files else None)
+    if not file_info or not safe_https_url(file_info.get("url")):
+        return None
+    title = str(hit.get("title") or "Minecraft project")[:180]
+    # Skip technical dependencies and libraries in the general mod feed.
+    if re.search(r"\b(api|library|libraries|core|framework|dependency|dependencies)\b", title, re.I):
+        return None
+    vals = {
+        "id": project_id,
+        "title": title,
+        "description": str(hit.get("description") or "")[:700],
+        "description_fa": "",
+        "image_url": str(hit.get("icon_url") or ""),
+        "versions": ", ".join(version.get("game_versions") or []) or "نامشخص",
+        "loaders": ", ".join(version.get("loaders") or []) or "نامشخص",
+        "url": file_info["url"],
+        "project_url": "https://modrinth.com/" + str(hit.get("project_type", "mod")) + "/" + project_id,
+        "source": "Modrinth",
+        "kind": "project",
+        "file_name": str(file_info.get("filename") or (project_id + ".jar"))[:180]
+    }
+    vals["fingerprint"] = hashlib.sha256(
+        (project_id + "|" + vals["url"]).encode("utf-8")
+    ).hexdigest()
+    return vals
+
+
+def is_safe_minecraft_post(title, description=""):
+    text_value = (str(title or "") + " " + str(description or "")).lower()
+    blocked_terms = (
+        "weapon", "weapons", "firearm", "firearms", "gun", "guns", "rifle",
+        "pistol", "shotgun", "grenade", "explosive", "explosives", "bomb",
+        "knife", "knives", "sword", "swords", "realistic combat"
+    )
+    return not any(term in text_value for term in blocked_terms)
+
+
+def rss_candidates(feed_key="rss_feeds", content_kind="video"):
+    found = []
+    feeds = CFG.get(feed_key, [])
+    if not isinstance(feeds, list):
+        return found
+    for feed_url in feeds[:20]:
+        if not safe_https_url(feed_url):
+            continue
+        try:
+            response = SESSION.get(feed_url, timeout=18)
+            response.raise_for_status()
+            root = ET.fromstring(response.content)
+            entries = root.findall(".//item")
+            if not entries:
+                entries = root.findall(".//{http://www.w3.org/2005/Atom}entry")
+            for entry in entries[:15]:
+                title = (entry.findtext("title") or "Minecraft video").strip()
+                description = (entry.findtext("description") or "").strip()
+                if not is_safe_minecraft_post(title, description):
+                    continue
+                link = (entry.findtext("link") or "").strip()
+                if not link:
+                    atom_link = entry.find("{http://www.w3.org/2005/Atom}link")
+                    if atom_link is not None:
+                        link = atom_link.attrib.get("href", "")
+                if not safe_https_url(link):
+                    continue
+                fp = hashlib.sha256(link.encode("utf-8")).hexdigest()
+                found.append({
+                    "id": fp[:16], "fingerprint": fp, "title": title[:180],
+                    "description": "محتوای تازه از خوراک RSS تنظیم‌شده.",
+                    "versions": "Bedrock" if content_kind == "bedrock" else "—",
+                    "loaders": "Bedrock" if content_kind == "bedrock" else "—",
+                    "url": link, "project_url": link,
+                    "source": "Bedrock RSS" if content_kind == "bedrock" else "RSS",
+                    "kind": content_kind
+                })
+        except Exception:
+            LOG.exception("RSS feed failed: %s", feed_url)
+    return found
+
+
+def translate_description_fa(text_value):
+    text_value = re.sub(r"<[^>]+>", " ", str(text_value or "")).strip()
+    if not text_value:
+        return "توضیحات سازنده برای این محتوا ثبت نشده است."
+    try:
+        response = SESSION.get(
+            "https://api.mymemory.translated.net/get",
+            params={"q": text_value[:900], "langpair": "en|fa"},
+            timeout=12
+        )
+        response.raise_for_status()
+        translated = response.json().get("responseData", {}).get("translatedText", "")
+        translated = re.sub(r"<[^>]+>", "", str(translated)).strip()
+        if translated and "MYMEMORY WARNING" not in translated.upper():
+            return translated[:1200]
+    except Exception:
+        LOG.exception("Persian description translation failed")
+    return "ترجمهٔ فارسی توضیحات در حال حاضر در دسترس نیست."
+
+
+def render_candidate(item):
+    if item.get("kind") == "project" and not item.get("description_fa"):
+        item["description_fa"] = translate_description_fa(item.get("description", ""))
+    values = dict(item)
+    values.update({
+        "description": item.get("description_fa") or item.get("description") or "توضیحات این مود ثبت نشده است.",
+        "title": item.get("title", "Minecraft"),
+        "versions": item.get("versions", "نامشخص"),
+        "loaders": item.get("loaders", "نامشخص"),
+        "project_url": item.get("project_url", ""),
+        "source": item.get("source", "Modrinth"),
+        "url": item.get("url", "")
+    })
+    if item.get("kind") == "project":
+        template = STATE.get("mod_caption") or CFG.get("post_template", DEFAULT_CONFIG["post_template"])
+    else:
+        template = STATE.get("video_caption") or CFG.get("video_template", DEFAULT_CONFIG["video_template"])
+    try:
+        return template.format(**values).strip()
+    except (KeyError, ValueError, IndexError):
+        LOG.exception("Invalid custom caption template")
+        return str(values["title"])
+
+
+def render_file_caption(item):
+    description = item.get("description_fa") or item.get("description") or "توضیحات سازنده برای این مود ثبت نشده است."
+    description = re.sub(r"<[^>]+>", " ", str(description)).strip()
+    values = {
+        "title": item.get("title", "Minecraft"),
+        "description": description[:900],
+        "versions": item.get("versions", "نامشخص"),
+        "loaders": item.get("loaders", "نامشخص"),
+        "file_name": item.get("file_name", "mod.jar"),
+        "project_url": item.get("project_url", ""),
+        "source": item.get("source", "Modrinth")
+    }
+    template = STATE.get("file_caption") or (
+        "📦 دانلود فایل مود\\n"
+        "🧩 {title}\\n\\n"
+        "📝 توضیحات: {description}\\n\\n"
+        "🎮 نسخه سازگار: {versions}\\n"
+        "⚙️ لودر: {loaders}\\n"
+        "⬇️ فایل همین پیام را دریافت کن."
+    )
+    try:
+        return template.format(**values).strip()
+    except (KeyError, ValueError, IndexError):
+        LOG.exception("Invalid custom file caption template")
+        return "📦 دانلود فایل مود: " + values["title"]
+
+
+def remember_seen(item):
+    fp = item.get("fingerprint") or item.get("id")
+    if fp not in STATE["seen"]:
+        STATE["seen"].append(fp)
+    STATE["seen"] = STATE["seen"][-5000:]
+
+
+def discover_candidates(include_rss=True):
+    candidates = []
+    errors = []
+    try:
+        if normalize_platform() in ("java", "both"):
+            hits, error = modrinth_search()
+            if error:
+                errors.append(error)
+            else:
+                for hit in hits:
+                    try:
+                        candidate = make_project_candidate(hit)
+                        if candidate:
+                            candidates.append(candidate)
+                    except Exception:
+                        LOG.exception("Could not inspect Modrinth candidate")
+    except Exception as exc:
+        LOG.exception("Modrinth search failed")
+        errors.append("Modrinth: " + str(exc))
+    platform = normalize_platform()
+    if include_rss:
+        if platform in ("java", "both"):
+            candidates.extend(rss_candidates("rss_feeds", "video"))
+        if platform in ("bedrock", "both"):
+            candidates.extend(rss_candidates("bedrock_rss_feeds", "bedrock"))
+    unique, output = set(), []
+    for item in candidates:
+        fp = item.get("fingerprint")
+        if fp and fp not in unique and fp not in STATE["seen"]:
+            unique.add(fp)
+            output.append(item)
+    return output, errors
+
+
+def telegram_send(target, text):
+    token = target.get("bot_token", "")
+    chat_id = target.get("chat_id", "")
+    if not token or not chat_id:
+        return False, "تنظیمات مقصد تلگرام ناقص است."
+    data = http_json("POST", f"https://api.telegram.org/bot{token}/sendMessage",
+                     json={"chat_id": chat_id, "text": text,
+                           "disable_web_page_preview": False})
+    if not data.get("ok"):
+        return False, str(data.get("description", "Telegram rejected the message"))
+    return True, "Telegram: sent"
+
+
+def rubika_request(target, method, payload):
+    token = target.get("bot_token", "")
+    if not token:
+        raise RuntimeError("توکن روبیکا تنظیم نشده است.")
+    return http_json("POST", f"https://botapi.rubika.ir/v3/{token}/{method}", json=payload)
+
+
+MAIN_KEYPAD = {
+    "rows": [
+        {"buttons": [{"button_text": "🔎 جست‌وجو", "id": "blood_scan", "type": "Simple"}, {"button_text": "📋 صف انتشار", "id": "blood_queue", "type": "Simple"}]},
+        {"buttons": [{"button_text": "🎬 ویدئوها", "id": "blood_videos", "type": "Simple"}, {"button_text": "🧱 بدراک", "id": "blood_bedrock", "type": "Simple"}]},
+        {"buttons": [{"button_text": "📊 وضعیت", "id": "blood_status", "type": "Simple"}, {"button_text": "⚙️ تنظیمات و راهنما", "id": "blood_settings", "type": "Simple"}]},
+        {"buttons": [{"button_text": "🚀 ارسال همین الان", "id": "blood_post_now", "type": "Simple"}, {"button_text": "⏭️ پست بعدی", "id": "blood_next", "type": "Simple"}]},
+        {"buttons": [{"button_text": "🎮 Java", "id": "blood_java", "type": "Simple"}, {"button_text": "🟩 Bedrock", "id": "blood_bedrock_platform", "type": "Simple"}, {"button_text": "🔀 هر دو", "id": "blood_both", "type": "Simple"}]}
+    ],
+    "resize_keyboard": True,
+    "on_time_keyboard": False
+}
+BUTTON_COMMANDS = {
+    "🔎 جست‌وجوی مود": "/scan", "🔎 جست‌وجو": "/scan", "جست‌وجو": "/scan", "جستجو": "/scan",
+    "📋 صف انتشار": "/queue", "صف انتشار": "/queue", "صف": "/queue",
+    "🎬 فهرست ویدئوها": "/videos", "🎬 ویدئوها": "/videos", "ویدئوها": "/videos",
+    "🧱 محتوای Bedrock": "/bedrock", "🧱 بدراک": "/bedrock", "بدراک": "/bedrock",
+    "📊 وضعیت ربات": "/status", "📊 وضعیت": "/status", "وضعیت": "/status",
+    "⚙️ تنظیمات": "/settings", "⚙️ تنظیمات و راهنما": "/settings", "تنظیمات": "/settings",
+    "🚀 انتشار فوری": "/post_now", "🚀 ارسال همین الان": "/post_now", "ارسال همین الان": "/post_now", "ارسال فوری": "/post_now",
+    "⏭️ زمان پست بعدی": "/next", "⏭️ پست بعدی": "/next", "پست بعدی": "/next",
+    "🎮 انتخاب Java": "/platform java", "🎮 Java": "/platform java", "Java": "/platform java", "جاوا": "/platform java",
+    "🟩 انتخاب Bedrock": "/platform bedrock", "🟩 Bedrock": "/platform bedrock", "Bedrock": "/platform bedrock", "بدراک": "/platform bedrock",
+    "🔀 هر دو پلتفرم": "/platform both", "🔀 هر دو": "/platform both", "هر دو": "/platform both", "هر دو پلتفرم": "/platform both",
+    "▶️ روشن‌کردن ویدئو": "/video_on", "▶️ ویدئو روشن": "/video_on", "ویدئو روشن": "/video_on",
+    "⏸ خاموش‌کردن ویدئو": "/video_off", "⏸ ویدئو خاموش": "/video_off", "ویدئو خاموش": "/video_off",
+    "🧩 روشن‌کردن مود": "/mod_on", "🧩 ماد روشن": "/mod_on", "ماد روشن": "/mod_on",
+    "⏸ خاموش‌کردن مود": "/mod_off", "⏸ ماد خاموش": "/mod_off", "ماد خاموش": "/mod_off",
+    "🕘 تاریخچه": "/history", "تاریخچه": "/history",
+    "❔ راهنمای دستورات": "/help", "❔ راهنما": "/help", "راهنما": "/help",
+    "🏠 منوی اصلی": "/start", "شروع": "/start", "منو": "/start", "منوی اصلی": "/start",
+    "blood_scan": "/scan", "blood_queue": "/queue", "blood_videos": "/videos",
+    "blood_bedrock": "/bedrock", "blood_status": "/status", "blood_settings": "/settings",
+    "blood_post_now": "/post_now", "blood_next": "/next", "blood_java": "/platform java",
+    "blood_bedrock_platform": "/platform bedrock", "blood_both": "/platform both"
 }
 def rubika_error_detail(data):
     if not isinstance(data, dict):
@@ -450,9 +1043,9 @@ def handle_message(text):
             return (
                 "قالب معرفی مود ذخیره شد. حالا متن جداگانه‌ای را بنویس که همراه فایل مود ارسال شود.\\n\\n"
                 "علامت‌های قابل استفاده: {title} نام مود، {versions} نسخه‌ها، {loaders} لودرها، "
-                "{file_name} نام فایل، {project_url} صفحه مود، {source} منبع.\\n\\n"
+                "{description} توضیحات فارسی مود، {file_name} نام فایل، {project_url} صفحه مود، {source} منبع.\\n\\n"
                 "نمونه پیشنهادی:\\n📦 فایل مود آماده دانلود است\\n🧩 {title}\\n"
-                "🎮 نسخه: {versions} | ⚙️ لودر: {loaders}\\n⬇️ فایل را از پیوست دریافت کن.\\n\\n"
+                "📝 توضیحات: {description}\\n🎮 نسخه: {versions} | ⚙️ لودر: {loaders}\\n⬇️ فایل را از پیوست دریافت کن.\\n\\n"
                 "برای متن پیش‌فرض /skip را بفرست."
             )
         if STATE.get("setup_step") == "file_caption":
