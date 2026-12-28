@@ -430,7 +430,7 @@ MAIN_KEYPAD = {
         {"buttons": [{"button_text": "📊 وضعیت", "id": "blood_status", "type": "Simple"}, {"button_text": "⚙️ تنظیمات و راهنما", "id": "blood_settings", "type": "Simple"}]}
     ],
     "resize_keyboard": True,
-    "one_time_keyboard": False
+    "on_time_keyboard": False
 }
 BUTTON_COMMANDS = {
     "🔎 جست‌وجو": "/scan", "جست‌وجو": "/scan", "جستجو": "/scan",
