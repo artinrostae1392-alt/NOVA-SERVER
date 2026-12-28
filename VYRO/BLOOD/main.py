@@ -16,6 +16,7 @@ import logging
 import re
 import time
 import hashlib
+import secrets
 import mimetypes
 import zipfile
 import tempfile
@@ -90,8 +91,8 @@ DEFAULT_CONFIG = {
     "attach_files": False,
     "max_download_mb": 80,
     "max_archive_entries": 2500,
-    "min_hours_between_posts": 8,
-    "max_posts_per_day": 3,
+    "min_hours_between_posts": 2,
+    "max_posts_per_day": 12,
     "publish_days": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
     "publish_hours": [],
     "timezone": "local"
@@ -99,7 +100,7 @@ DEFAULT_CONFIG = {
 DEFAULT_STATE = {
     "seen": [], "pending": {}, "history": [],
     "last_post": 0, "day": "", "daily_count": 0,
-    "last_scheduler_minute": ""
+    "last_scheduler_minute": "", "channel_verified": False, "verify_code": "", "verify_expires": 0, "setup_step": "", "last_auto_cycle": 0, "video_caption": "", "mod_caption": ""
 }
 
 
@@ -364,7 +365,7 @@ def rss_candidates(feed_key="rss_feeds", content_kind="video"):
 
 def render_candidate(item):
     template_key = "video_template" if item.get("kind") == "video" else "post_template"
-    template = CFG.get(template_key) or DEFAULT_CONFIG[template_key]
+    template = (STATE.get("video_caption") if item.get("kind") == "video" else STATE.get("mod_caption")) or CFG.get(template_key) or DEFAULT_CONFIG[template_key]
     try:
         return template.format(**item)
     except (KeyError, ValueError, IndexError):
@@ -647,12 +648,67 @@ def help_text():
         "/settings — تنظیمات"
     )
 
+def begin_channel_verification(target):
+    if not target.get("chat_id") or not target.get("bot_token"):
+        return "اول مقصد کانال را با /channel @channel تنظیم کن."
+    code = str(secrets.randbelow(900000) + 100000)
+    STATE["verify_code"] = code
+    STATE["verify_expires"] = time.time() + 900
+    STATE["channel_verified"] = False
+    STATE["setup_step"] = ""
+    save_state()
+    ok, detail = rubika_send(target, "کد تأیید BLOOD: " + code + "\\nاین پیام را به پیوی ربات فوروارد کن.")
+    if not ok:
+        STATE["verify_code"] = ""
+        save_state()
+        return "ارسال کد به کانال ناموفق بود: " + detail
+    return "کد در کانال فرستاده شد. همان پیام را به پیوی ربات فوروارد کن."
+
+
+def finish_caption_setup():
+    STATE["setup_step"] = ""
+    CFG["auto_publish"] = True
+    CFG["min_hours_between_posts"] = 2
+    CFG["max_posts_per_day"] = max(12, int(CFG.get("max_posts_per_day", 12)))
+    STATE["last_auto_cycle"] = 0
+    save_config()
+    save_state()
+    return "تنظیمات کامل شد. انتشار خودکار هر دو ساعت فعال شد."
+
+
 def handle_message(text):
     raw = (text or "").strip()
     raw = BUTTON_COMMANDS.get(raw, raw)
     parts = raw.split()
     command = parts[0].lower() if parts else ""
     try:
+        # Text-only code matching; forward origin is unavailable in VYRO.
+        if STATE.get("verify_code") and time.time() <= float(STATE.get("verify_expires", 0)) and raw == str(STATE.get("verify_code")):
+            STATE["verify_code"] = ""
+            STATE["verify_expires"] = 0
+            STATE["channel_verified"] = True
+            STATE["setup_step"] = "video_caption"
+            save_state()
+            return "کد درست است؛ کانال ثبت شد. کپشن ویدئو را بفرست."
+        if STATE.get("verify_code") and time.time() > float(STATE.get("verify_expires", 0)):
+            STATE["verify_code"] = ""
+            STATE["verify_expires"] = 0
+            save_state()
+        if STATE.get("setup_step") == "video_caption":
+            STATE["video_caption"] = raw
+            STATE["setup_step"] = "mod_caption"
+            save_state()
+            return "کپشن ویدئو ذخیره شد. حالا کپشن ماد را بفرست."
+        if STATE.get("setup_step") == "mod_caption":
+            STATE["mod_caption"] = raw
+            save_state()
+            return finish_caption_setup()
+        if raw.lower() in ("ادمین کردم", "ادمین شد", "ادمینش کردم"):
+            name, target = active_target()
+            if RUNTIME_TOKEN:
+                target["bot_token"] = RUNTIME_TOKEN
+                target["enabled"] = True
+            return begin_channel_verification(target)
         if command in ("/start", "/help", "شروع", "راهنما"):
             name, target = active_target()
             if RUNTIME_TOKEN:
@@ -684,7 +740,10 @@ def handle_message(text):
                 target["bot_token"] = RUNTIME_TOKEN
             target["enabled"] = True
             save_config()
-            return "کانال ذخیره شد. ربات را در کانال مدیر کن و /start را بزن."
+            return "کانال ذخیره شد. ربات را در کانال مدیر کن و بنویس: ادمین کردم"
+        if command == "/verify":
+            name, target = active_target()
+            return begin_channel_verification(target)
         if command in ("/settings", "تنظیمات"):
             return settings_text()
         if command in ("/status", "وضعیت"):
@@ -756,16 +815,26 @@ def __VYRO_SCHEDULE_TICK__():
         if STATE.get("last_scheduler_minute") == minute:
             return
         STATE["last_scheduler_minute"] = minute
-        if not CFG.get("auto_publish", False):
+        if not CFG.get("auto_publish", False) or not STATE.get("channel_verified", False):
             save_state()
             return
+        if time.time() - float(STATE.get("last_auto_cycle", 0)) < 2 * 3600:
+            save_state()
+            return
+        STATE["last_auto_cycle"] = time.time()
+        save_state()
         items, errors = scan_and_queue()
         if errors:
             LOG.warning("Discovery warnings: %s", errors)
         if not items or not can_publish_now():
             return
-        item = items[0]
+        last_kind = STATE.get("last_auto_kind", "")
+        ordered = sorted(items, key=lambda x: (x.get("kind") == last_kind, x.get("title", "")))
+        item = ordered[0]
         ok, detail = publish_item(item, force=False)
+        if ok:
+            STATE["last_auto_kind"] = item.get("kind", "")
+            save_state()
         LOG.info("Scheduled publish: %s %s", ok, detail)
     except Exception:
         LOG.exception("Scheduled tick failed")
