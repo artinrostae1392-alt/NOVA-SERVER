@@ -657,7 +657,7 @@ def begin_channel_verification(target):
     STATE["channel_verified"] = False
     STATE["setup_step"] = ""
     save_state()
-    ok, detail = rubika_send(target, "کد تأیید BLOOD: " + code + "\\nاین پیام را به پیوی ربات فوروارد کن.")
+    ok, detail = rubika_send(target, "کد تأیید BLOOD: " + code + "\nاین پیام را به پیوی ربات فوروارد کن.")
     if not ok:
         STATE["verify_code"] = ""
         save_state()
@@ -683,7 +683,7 @@ def handle_message(text):
     command = parts[0].lower() if parts else ""
     try:
         # Text-only code matching; forward origin is unavailable in VYRO.
-        if STATE.get("verify_code") and time.time() <= float(STATE.get("verify_expires", 0)) and re.search(r"(?:کد تأیید BLOOD:\\s*)?(\\d{6})", raw) and re.search(r"(?:کد تأیید BLOOD:\\s*)?(\\d{6})", raw).group(1) == str(STATE.get("verify_code")):
+        if STATE.get("verify_code") and time.time() <= float(STATE.get("verify_expires", 0)) and re.search(r"(?:کد تأیید BLOOD:\s*)?(\d{6})", raw) and re.search(r"(?:کد تأیید BLOOD:\s*)?(\d{6})", raw).group(1) == str(STATE.get("verify_code")):
             STATE["verify_code"] = ""
             STATE["verify_expires"] = 0
             STATE["channel_verified"] = True
