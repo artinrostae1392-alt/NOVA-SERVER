@@ -644,7 +644,15 @@ def handle_message(text):
     command = parts[0].lower() if parts else ""
     try:
         if command in ("/start", "/help", "شروع", "راهنما"):
-            return help_text()
+            menu = {
+                "text": help_text(),
+                "buttons": [
+                    ["🔎 جست‌وجو", "📋 صف انتشار"],
+                    ["🎬 ویدئوها", "🧱 بدراک"],
+                    ["📊 وضعیت", "⚙️ تنظیمات و راهنما"]
+                ]
+            }
+            return "KEYBOARD:" + json.dumps(menu, ensure_ascii=False)
         if command in ("/settings", "تنظیمات"):
             return settings_text()
         if command in ("/status", "وضعیت"):
