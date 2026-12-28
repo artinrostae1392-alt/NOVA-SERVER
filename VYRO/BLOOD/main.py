@@ -683,14 +683,16 @@ def begin_channel_verification(target):
     if not target.get("chat_id") or not target.get("bot_token"):
         return "اول شناسه چت کانال را با /channel CHAT_ID تنظیم کن؛ @username ممکن است شناسه معتبر API نباشد."
     code = str(secrets.randbelow(900000) + 100000)
+    message = "کد تأیید BLOOD: " + code + "\\nاین کد را برای تأیید، در پیوی ربات بفرست."
+    ok, detail = rubika_send_plain(target, message)
+    if not ok:
+        return "ارسال کد تأیید به کانال ناموفق بود: " + detail
     STATE["verify_code"] = code
     STATE["verify_expires"] = time.time() + 900
     STATE["channel_verified"] = False
     STATE["setup_step"] = ""
     save_state()
-    # Return the code to VYRO; VYRO replies to the private chat that sent the command.
-    # Never send setup or verification messages to the channel.
-    return "کد تأیید خصوصی BLOOD: " + code + "\\nاین کد را همین‌جا در پیوی ربات بفرست. توجه: این کد فقط ادامهٔ تنظیمات را تأیید می‌کند؛ مدیر بودن ربات در کانال را باید جداگانه بررسی کرده باشی."
+    return "کد تأیید در کانال ارسال شد. آن را در پیوی همین ربات بفرست. کد ۱۵ دقیقه اعتبار دارد."
 
 
 def finish_caption_setup():
