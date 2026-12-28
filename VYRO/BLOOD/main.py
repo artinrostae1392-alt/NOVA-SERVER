@@ -83,7 +83,7 @@ DEFAULT_CONFIG = {
     "result_limit": 10,
     "telegram": {"enabled": False, "bot_token": "", "chat_id": ""},
     "rubika": {"enabled": False, "bot_token": "", "chat_id": ""},
-    "rss_feeds": [],
+    "rss_feeds": ["https://www.youtube.com/feeds/videos.xml?channel_id=UC1sELGmy5jp5fQUugmuYlXQ"],
     "bedrock_rss_feeds": [],
     "post_template": "🧱 {title}\n\n{description}\n\nنسخه: {versions}\nلودر: {loaders}\nدانلود: {url}\n\n#Minecraft #BLOOD",
     "video_template": "🎬 {title}\n{url}\n#Minecraft",
@@ -91,8 +91,8 @@ DEFAULT_CONFIG = {
     "attach_files": False,
     "max_download_mb": 80,
     "max_archive_entries": 2500,
-    "min_hours_between_posts": 2,
-    "max_posts_per_day": 12,
+    "min_hours_between_posts": 0,
+    "max_posts_per_day": 48,
     "publish_days": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
     "publish_hours": [],
     "timezone": "local"
@@ -124,6 +124,8 @@ CFG = load_json(CONFIG_PATH, DEFAULT_CONFIG)
 STATE = load_json(STATE_PATH, DEFAULT_STATE)
 for key, value in DEFAULT_CONFIG.items():
     CFG.setdefault(key, value)
+if not isinstance(CFG.get("rss_feeds"), list) or not CFG.get("rss_feeds"):
+    CFG["rss_feeds"] = list(DEFAULT_CONFIG["rss_feeds"])
 for key, value in DEFAULT_STATE.items():
     STATE.setdefault(key, value)
 
@@ -668,8 +670,8 @@ def begin_channel_verification(target):
 def finish_caption_setup():
     STATE["setup_step"] = ""
     CFG["auto_publish"] = True
-    CFG["min_hours_between_posts"] = 2
-    CFG["max_posts_per_day"] = max(12, int(CFG.get("max_posts_per_day", 12)))
+    CFG["min_hours_between_posts"] = 0
+    CFG["max_posts_per_day"] = max(48, int(CFG.get("max_posts_per_day", 48)))
     STATE["last_auto_cycle"] = 0
     save_config()
     save_state()
@@ -832,16 +834,20 @@ def __VYRO_SCHEDULE_TICK__():
         items, errors = scan_and_queue()
         if errors:
             LOG.warning("Discovery warnings: %s", errors)
-        if not items or not can_publish_now():
+        if not items:
             return
-        last_kind = STATE.get("last_auto_kind", "")
-        ordered = sorted(items, key=lambda x: (x.get("kind") == last_kind, x.get("title", "")))
-        item = ordered[0]
-        ok, detail = publish_item(item, force=False)
-        if ok:
-            STATE["last_auto_kind"] = item.get("kind", "")
-            save_state()
-        LOG.info("Scheduled publish: %s %s", ok, detail)
+        videos = [item for item in items if item.get("kind") == "video"][:2]
+        mods = [item for item in items if item.get("kind") == "project"][:2]
+        batch = videos + mods
+        if not batch:
+            return
+        LOG.info("Scheduled batch: %s videos, %s mods", len(videos), len(mods))
+        for item in batch:
+            if not can_publish_now():
+                LOG.warning("Daily publishing limit reached during batch")
+                break
+            ok, detail = publish_item(item, force=False)
+            LOG.info("Scheduled publish (%s): %s %s", item.get("kind"), ok, detail)
     except Exception:
         LOG.exception("Scheduled tick failed")
 
