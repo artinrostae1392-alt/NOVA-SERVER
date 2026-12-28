@@ -654,27 +654,26 @@ def settings_text():
     channel = target.get("chat_id") or "تنظیم نشده"
     rss_count = len(CFG.get("rss_feeds", [])) if isinstance(CFG.get("rss_feeds"), list) else 0
     return (
-        "تنظیمات BLOOD\n"
-        f"مقصد: {name}\n"
-        f"کانال: {channel}\n"
-        f"خوراک RSS: {rss_count}\n"
-        f"انتشار خودکار: {'روشن' if CFG.get('auto_publish') else 'خاموش'}\n"
+        "تنظیمات BLOOD\\n"
+        f"مقصد انتشار: {name}\\n"
+        f"کانال: {channel}\\n"
+        f"خوراک RSS: {rss_count}\\n"
+        f"انتشار خودکار: {'روشن' if CFG.get('auto_publish') else 'خاموش'}\\n"
         f"ارسال ویدئو: {'روشن' if CFG.get('auto_video_enabled', True) else 'خاموش'}\\n"
         f"ارسال ماد: {'روشن' if CFG.get('auto_mod_enabled', True) else 'خاموش'}\\n"
         "دستورات: /video_on /video_off /mod_on /mod_off\\n"
         "تنظیم کانال: /channel شناسه_کانال"
     )
 
-
 def help_text():
     return (
-        "BLOOD آماده است.\n"
-        "/channel شناسه_کانال — تنظیم مقصد\n"
-        "/scan نام محتوا — جست‌وجو\n"
-        "/queue — صف انتشار\n"
-        "/preview شناسه — پیش‌نمایش\n"
-        "/approve شناسه — انتشار\n"
-        "/status — وضعیت\n"
+        "BLOOD آماده است.\\n"
+        "/channel شناسه_کانال — تنظیم مقصد انتشار\\n"
+        "/scan نام محتوا — جست‌وجو\\n"
+        "/queue — صف انتشار\\n"
+        "/preview شناسه — پیش‌نمایش\\n"
+        "/approve شناسه — انتشار در کانال\\n"
+        "/status — وضعیت\\n"
         "/settings — تنظیمات\\n"
         "/video_on یا /video_off — روشن/خاموش ویدئو\\n"
         "/mod_on یا /mod_off — روشن/خاموش ماد"
