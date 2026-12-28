@@ -801,15 +801,21 @@ def next_post_text():
     if not CFG.get("auto_publish", False):
         return "⏸ انتشار خودکار خاموش است. برای ارسال دستی از «🚀 ارسال همین الان» استفاده کن."
     last = float(STATE.get("last_auto_cycle", 0) or 0)
-    due = max(time.time(), last + 2 * 3600) if last else time.time()
-    when = datetime.fromtimestamp(due).strftime("%Y-%m-%d ساعت %H:%M")
+    due = datetime.fromtimestamp(max(time.time(), last + 2 * 3600) if last else time.time())
+    # No automatic publishing from midnight until 09:00 local server time.
+    if due.hour < 9:
+        due = due.replace(hour=9, minute=0, second=0, microsecond=0)
+    elif due.hour >= 24:
+        due = (due.replace(hour=0, minute=0, second=0, microsecond=0) +
+               __import__("datetime").timedelta(days=1)).replace(hour=9)
+    when = due.strftime("%Y-%m-%d ساعت %H:%M")
     pending = list(STATE.get("pending", {}).values())
     platform = normalize_platform()
     pending = [x for x in pending if platform == "both" or
                (platform == "java" and x.get("kind") in ("project", "video")) or
                (platform == "bedrock" and x.get("kind") == "bedrock")]
     upcoming = pending[0].get("title", "هنوز محتوایی در صف نیست") if pending else "هنوز محتوایی در صف نیست"
-    return "⏭️ پست بعدی\n\nزمان بررسی/ارسال خودکار: " + when + "\nمحتوای آماده: " + upcoming + "\n\nاین زمان تقریبی است؛ اگر منبع محتوای تازه نداشته باشد، پستی ارسال نمی‌شود."
+    return "⏭️ پست بعدی\n\nزمان بررسی/ارسال خودکار: " + when + "\nمحتوای آماده: " + upcoming + "\n\nزمان‌بندی ماد: هر ۲ ساعت، فقط از ۰۹:۰۰ تا ۲۳:۵۹. در ساعات ممنوعه ارسال انجام نمی‌شود."
 
 
 def status_text():
@@ -1123,6 +1129,11 @@ def __VYRO_SCHEDULE_TICK__():
         if not CFG.get("auto_publish", False) or not STATE.get("channel_verified", False):
             save_state()
             return
+        # Local server time: pause automatic publishing from 00:00 through 08:59.
+        local_now = datetime.now()
+        if local_now.hour < 9:
+            save_state()
+            return
         if time.time() - float(STATE.get("last_auto_cycle", 0)) < 2 * 3600:
             save_state()
             return
@@ -1135,8 +1146,9 @@ def __VYRO_SCHEDULE_TICK__():
             return
         platform = normalize_platform()
         videos = [item for item in items if item.get("kind") == "video"][:2] if platform in ("java", "both") and CFG.get("auto_video_enabled", True) else []
-        mods = [item for item in items if item.get("kind") == "project"][:2] if platform in ("java", "both") and CFG.get("auto_mod_enabled", True) else []
-        bedrock_items = [item for item in items if item.get("kind") == "bedrock"][:2] if platform in ("bedrock", "both") and CFG.get("auto_mod_enabled", True) else []
+        # Publish at most ONE mod per two-hour cycle.
+        mods = [item for item in items if item.get("kind") == "project"][:1] if platform in ("java", "both") and CFG.get("auto_mod_enabled", True) else []
+        bedrock_items = [item for item in items if item.get("kind") == "bedrock"][:1] if platform in ("bedrock", "both") and CFG.get("auto_mod_enabled", True) else []
         batch = videos + mods + bedrock_items
         if not batch:
             return
