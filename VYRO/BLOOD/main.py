@@ -102,7 +102,7 @@ DEFAULT_CONFIG = {
 DEFAULT_STATE = {
     "seen": [], "pending": {}, "history": [],
     "last_post": 0, "day": "", "daily_count": 0,
-    "last_scheduler_minute": "", "channel_verified": False, "verify_code": "", "verify_expires": 0, "setup_step": "", "last_auto_cycle": 0, "video_caption": "", "mod_caption": ""
+    "last_scheduler_minute": "", "channel_verified": False, "verify_code": "", "verify_expires": 0, "setup_step": "", "last_auto_cycle": 0, "video_caption": "", "mod_caption": "", "file_caption": ""
 }
 
 
@@ -488,19 +488,46 @@ def render_candidate(item):
     if item.get("kind") == "project" and not item.get("description_fa"):
         item["description_fa"] = translate_description_fa(item.get("description", ""))
     values = dict(item)
-    values["description"] = item.get("description_fa") or "توضیحات فارسی در دسترس نیست."
-    values["title"] = item.get("title", "Minecraft")
-    values["versions"] = item.get("versions", "نامشخص")
-    values["loaders"] = item.get("loaders", "نامشخص")
-    template = (
-        "🧱 {title}\n\n📝 توضیحات: {description}\n\n🎮 نسخه ماینکرفت: {versions}\n⚙️ لودر: {loaders}\n\n#Minecraft #BLOOD"
-        if item.get("kind") == "project"
-        else CFG.get("video_template", DEFAULT_CONFIG["video_template"])
+    values.update({
+        "description": item.get("description_fa") or item.get("description") or "توضیحات این مود ثبت نشده است.",
+        "title": item.get("title", "Minecraft"),
+        "versions": item.get("versions", "نامشخص"),
+        "loaders": item.get("loaders", "نامشخص"),
+        "project_url": item.get("project_url", ""),
+        "source": item.get("source", "Modrinth"),
+        "url": item.get("url", "")
+    })
+    if item.get("kind") == "project":
+        template = STATE.get("mod_caption") or CFG.get("post_template", DEFAULT_CONFIG["post_template"])
+    else:
+        template = STATE.get("video_caption") or CFG.get("video_template", DEFAULT_CONFIG["video_template"])
+    try:
+        return template.format(**values).strip()
+    except (KeyError, ValueError, IndexError):
+        LOG.exception("Invalid custom caption template")
+        return str(values["title"])
+
+
+def render_file_caption(item):
+    values = {
+        "title": item.get("title", "Minecraft"),
+        "versions": item.get("versions", "نامشخص"),
+        "loaders": item.get("loaders", "نامشخص"),
+        "file_name": item.get("file_name", "mod.jar"),
+        "project_url": item.get("project_url", ""),
+        "source": item.get("source", "Modrinth")
+    }
+    template = STATE.get("file_caption") or (
+        "📦 فایل مود آماده دانلود است\\n"
+        "🧩 {title}\\n"
+        "🎮 نسخه: {versions} | ⚙️ لودر: {loaders}\\n"
+        "⬇️ فایل را از پیوست همین پیام دریافت کن."
     )
     try:
-        return template.format(**values)
+        return template.format(**values).strip()
     except (KeyError, ValueError, IndexError):
-        return item.get("title", "Minecraft")
+        LOG.exception("Invalid file caption template")
+        return "📦 فایل مود: " + values["title"]
 
 
 def remember_seen(item):
@@ -736,8 +763,7 @@ def publish_item(item, force=False):
                 save_state()
                 return False, "فایل برای انتشار رد شد: " + scan_detail
             item["file_sha256"] = file_hash
-            message += "\n\nSHA-256: " + file_hash
-            LOG.info("Archive inspection: %s", scan_detail)
+            LOG.info("Archive inspection: %s | SHA-256: %s", scan_detail, file_hash)
         except Exception as exc:
             LOG.exception("Download or archive inspection failed")
             return False, "دانلود/بررسی فایل ناموفق بود؛ چیزی منتشر نشد: " + str(exc)
@@ -755,8 +781,8 @@ def publish_item(item, force=False):
                     continue
                 if attachment:
                     file_ok, file_detail = (
-                        telegram_send_document(target, attachment, "📦 فایل ماد: " + item.get("title", "Minecraft"))
-                        if name == "telegram" else rubika_send_file(target, attachment, "📦 فایل ماد: " + item.get("title", "Minecraft"))
+                        telegram_send_document(target, attachment, render_file_caption(item))
+                        if name == "telegram" else rubika_send_file(target, attachment, render_file_caption(item))
                     )
                     results.append(file_detail)
                     success_count += int(file_ok)
@@ -764,8 +790,8 @@ def publish_item(item, force=False):
                     success_count += 1
             elif attachment:
                 ok, detail = (
-                    telegram_send_document(target, attachment, message)
-                    if name == "telegram" else rubika_send_file(target, attachment, message)
+                    telegram_send_document(target, attachment, render_file_caption(item))
+                    if name == "telegram" else rubika_send_file(target, attachment, render_file_caption(item))
                 )
                 results.append(detail)
                 success_count += int(ok)
@@ -1010,11 +1036,22 @@ def handle_message(text):
             save_state()
             return "قالب ویدئو ذخیره شد. حالا قالب کپشن ماد را بفرست.\n\nعلامت‌های قابل استفاده برای ماد:\n{title} = نام ماد\n{description} = توضیحات ماد\n{versions} = نسخه‌های سازگار ماینکرفت\n{loaders} = لودرها مثل Forge یا Fabric\n{url} = لینک دانلود مستقیم فایل\n{project_url} = صفحه اصلی ماد\n{source} = منبع انتشار\n\nنمونه (همین را می‌توانی کپی کنی):\n🧩 {title}\n\n📝 توضیحات: {description}\n🎮 نسخه‌ها: {versions}\n⚙️ لودرها: {loaders}\n📥 دانلود: {url}\n🌐 صفحه ماد: {project_url}\n\n#Minecraft #BLOOD\n\nهر چیزی بیرون از آکولادها متن ثابت است؛ علامت‌ها را دقیقاً با همین حروف انگلیسی بنویس.\n\nاگر نمی‌خواهی قالب اختصاصی ماد داشته باشی، /skip یا «رد کردن» را بفرست تا قالب پیش‌فرض استفاده شود."
         if STATE.get("setup_step") == "mod_caption":
-            # Custom mod caption is optional; /skip keeps the built-in post template.
             if raw.lower() in ("/skip", "skip", "رد کردن", "ردش کن", "بدون کپشن", "پیش‌فرض"):
                 STATE["mod_caption"] = ""
             else:
                 STATE["mod_caption"] = raw
+            STATE["setup_step"] = "file_caption"
+            save_state()
+            return (
+                "قالب معرفی مود ذخیره شد. حالا متن جداگانه‌ای را بنویس که همراه فایل مود ارسال شود.\\n\\n"
+                "علامت‌های قابل استفاده: {title} نام مود، {versions} نسخه‌ها، {loaders} لودرها، "
+                "{file_name} نام فایل، {project_url} صفحه مود، {source} منبع.\\n\\n"
+                "نمونه پیشنهادی:\\n📦 فایل مود آماده دانلود است\\n🧩 {title}\\n"
+                "🎮 نسخه: {versions} | ⚙️ لودر: {loaders}\\n⬇️ فایل را از پیوست دریافت کن.\\n\\n"
+                "برای متن پیش‌فرض /skip را بفرست."
+            )
+        if STATE.get("setup_step") == "file_caption":
+            STATE["file_caption"] = "" if raw.lower() in ("/skip", "skip", "رد کردن", "پیش‌فرض") else raw
             save_state()
             return finish_caption_setup()
         if raw.lower() in ("ادمین کردم", "ادمین شد", "ادمینش کردم"):
