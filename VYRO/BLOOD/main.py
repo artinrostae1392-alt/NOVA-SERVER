@@ -736,6 +736,12 @@ def handle_message(text):
                 return "شناسه کانال معتبر نیست."
             name, target = active_target()
             target["chat_id"] = channel_id
+            STATE["channel_verified"] = False
+            STATE["verify_code"] = ""
+            STATE["verify_expires"] = 0
+            STATE["setup_step"] = ""
+            CFG["auto_publish"] = False
+            save_state()
             if RUNTIME_TOKEN:
                 target["bot_token"] = RUNTIME_TOKEN
             target["enabled"] = True
