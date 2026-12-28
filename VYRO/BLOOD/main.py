@@ -130,6 +130,8 @@ if not isinstance(CFG.get("rss_feeds"), list) or not CFG.get("rss_feeds"):
     CFG["rss_feeds"] = list(DEFAULT_CONFIG["rss_feeds"])
 for key, value in DEFAULT_STATE.items():
     STATE.setdefault(key, value)
+if not isinstance(CFG.get("bedrock_rss_feeds"), list) or not CFG.get("bedrock_rss_feeds"):
+    CFG["bedrock_rss_feeds"] = list(DEFAULT_CONFIG["bedrock_rss_feeds"])
 
 if RUNTIME_TOKEN:
     if "rubika" in RUNTIME_PLATFORM or "روبیکا" in RUNTIME_PLATFORM:
@@ -644,6 +646,10 @@ def next_post_text():
     due = max(time.time(), last + 2 * 3600) if last else time.time()
     when = datetime.fromtimestamp(due).strftime("%Y-%m-%d ساعت %H:%M")
     pending = list(STATE.get("pending", {}).values())
+    platform = normalize_platform()
+    pending = [x for x in pending if platform == "both" or
+               (platform == "java" and x.get("kind") in ("project", "video")) or
+               (platform == "bedrock" and x.get("kind") == "bedrock")]
     upcoming = pending[0].get("title", "هنوز محتوایی در صف نیست") if pending else "هنوز محتوایی در صف نیست"
     return "⏭️ پست بعدی\n\nزمان بررسی/ارسال خودکار: " + when + "\nمحتوای آماده: " + upcoming + "\n\nاین زمان تقریبی است؛ اگر منبع محتوای تازه نداشته باشد، پستی ارسال نمی‌شود."
 
@@ -661,9 +667,9 @@ def status_text():
         f"انتشار امروز: {STATE.get('daily_count', 0)} / {CFG.get('max_posts_per_day', 3)}\n"
         f"تاریخچه: {len(STATE.get('history', []))}\n"
         f"انتشار خودکار: {'روشن' if CFG.get('auto_publish') else 'خاموش'}\n"
-        f"ارسال ویدئو: {'روشن' if CFG.get('auto_video_enabled', True) else 'خاموش'}\\n"
-        f"ارسال ماد: {'روشن' if CFG.get('auto_mod_enabled', True) else 'خاموش'}\\n"
-        f"ارسال فایل پیوست: {'روشن' if CFG.get('attach_files') else 'خاموش'}\\n"
+        f"ارسال ویدئو: {'روشن' if CFG.get('auto_video_enabled', True) else 'خاموش'}\n"
+        f"ارسال ماد: {'روشن' if CFG.get('auto_mod_enabled', True) else 'خاموش'}\n"
+        f"ارسال فایل پیوست: {'روشن' if CFG.get('attach_files') else 'خاموش'}\n"
         + next_post_text()
     )
 
@@ -680,32 +686,32 @@ def settings_text():
     java_count = len(CFG.get("rss_feeds", [])) if isinstance(CFG.get("rss_feeds"), list) else 0
     bedrock_count = len(CFG.get("bedrock_rss_feeds", [])) if isinstance(CFG.get("bedrock_rss_feeds"), list) else 0
     return (
-        "⚙️ تنظیمات BLOOD\\n\\n"
-        f"🎮 پلتفرم: {platform_label()}\\n"
-        f"📣 مقصد انتشار: {name}\\n"
-        f"🔗 کانال: {channel}\\n"
-        f"📡 منابع Java: {java_count} | منابع Bedrock: {bedrock_count}\\n"
-        f"⏱ انتشار خودکار: {'روشن' if CFG.get('auto_publish') else 'خاموش'}\\n"
-        f"🎬 ویدئو: {'روشن' if CFG.get('auto_video_enabled', True) else 'خاموش'}\\n"
-        f"🧩 ماد/افزونه: {'روشن' if CFG.get('auto_mod_enabled', True) else 'خاموش'}\\n\\n"
-        "تغییر پلتفرم: /platform java یا /platform bedrock یا /platform both\\n"
+        "⚙️ تنظیمات BLOOD\n\n"
+        f"🎮 پلتفرم: {platform_label()}\n"
+        f"📣 مقصد انتشار: {name}\n"
+        f"🔗 کانال: {channel}\n"
+        f"📡 منابع Java: {java_count} | منابع Bedrock: {bedrock_count}\n"
+        f"⏱ انتشار خودکار: {'روشن' if CFG.get('auto_publish') else 'خاموش'}\n"
+        f"🎬 ویدئو: {'روشن' if CFG.get('auto_video_enabled', True) else 'خاموش'}\n"
+        f"🧩 ماد/افزونه: {'روشن' if CFG.get('auto_mod_enabled', True) else 'خاموش'}\n\n"
+        "تغییر پلتفرم: /platform java یا /platform bedrock یا /platform both\n"
         "تنظیم کانال: /channel شناسه_کانال"
     )
 
 
 def help_text():
     return (
-        "🩸 BLOOD | راهنمای سریع\\n\\n"
-        "🔎 جست‌وجو: /scan نام\\n"
-        "📋 صف: /queue\\n"
-        "👁 پیش‌نمایش: /preview شناسه\\n"
-        "🚀 ارسال فوری: /post_now\\n"
-        "⏭ پست بعدی: /next\\n"
-        "🎮 پلتفرم: /platform java | bedrock | both\\n"
-        "📊 وضعیت: /status\\n"
-        "⚙️ تنظیمات: /settings\\n"
-        "📣 کانال: /channel شناسه\\n"
-        "🎬 ویدئو: /video_on یا /video_off\\n"
+        "🩸 BLOOD | راهنمای سریع\n\n"
+        "🔎 جست‌وجو: /scan نام\n"
+        "📋 صف: /queue\n"
+        "👁 پیش‌نمایش: /preview شناسه\n"
+        "🚀 ارسال فوری: /post_now\n"
+        "⏭ پست بعدی: /next\n"
+        "🎮 پلتفرم: /platform java | bedrock | both\n"
+        "📊 وضعیت: /status\n"
+        "⚙️ تنظیمات: /settings\n"
+        "📣 کانال: /channel شناسه\n"
+        "🎬 ویدئو: /video_on یا /video_off\n"
         "🧩 ماد: /mod_on یا /mod_off"
     )
 
@@ -713,7 +719,7 @@ def begin_channel_verification(target):
     if not target.get("chat_id") or not target.get("bot_token"):
         return "اول شناسه چت کانال را با /channel CHAT_ID تنظیم کن؛ @username ممکن است شناسه معتبر API نباشد."
     code = str(secrets.randbelow(900000) + 100000)
-    message = "کد تأیید BLOOD: " + code + "\\nاین کد را برای تأیید، در پیوی ربات بفرست."
+    message = "کد تأیید BLOOD: " + code + "\nاین کد را برای تأیید، در پیوی ربات بفرست."
     ok, detail = rubika_send_plain(target, message)
     if not ok:
         return "ارسال کد تأیید به کانال ناموفق بود: " + detail
@@ -742,6 +748,12 @@ def handle_message(text):
     parts = raw.split()
     command = parts[0].lower() if parts else ""
     try:
+        # Ignore channel-originated updates before parsing commands or verification codes.
+        incoming_chat = str(globals().get("CHAT_ID", "") or "")
+        _, publish_target = active_target()
+        publish_chat = str(publish_target.get("chat_id", "") or "")
+        if incoming_chat and publish_chat and incoming_chat == publish_chat:
+            return ""
         # Text-only code matching; forward origin is unavailable in VYRO.
         if STATE.get("verify_code") and time.time() <= float(STATE.get("verify_expires", 0)) and re.search(r"(?:کد تأیید BLOOD:\s*)?(\d{6})", raw) and re.search(r"(?:کد تأیید BLOOD:\s*)?(\d{6})", raw).group(1) == str(STATE.get("verify_code")):
             STATE["verify_code"] = ""
@@ -750,7 +762,7 @@ def handle_message(text):
             if CFG.get("auto_video_enabled", True):
                 STATE["setup_step"] = "video_caption"
                 save_state()
-                return "کد درست است؛ پیوی تأیید شد. مطمئن شو ربات در کانال مدیر است. حالا قالب کپشن ویدئو را بفرست.\\n\\nهر خطی که می‌خواهی از اطلاعات خودکار پر شود، از این علامت‌ها استفاده کن:\\n{title} = عنوان ویدئو\\n{description} = توضیحات\\n{url} = لینک ویدئو\\n{source} = منبع\\n\\nنمونه (همین را می‌توانی کپی کنی):\\n🎬 {title}\\n\\n📝 {description}\\n🔗 {url}\\n\\n#Minecraft #BLOOD\\n\\nمتن‌های ثابت و ایموجی‌ها را هم می‌توانی دلخواه بنویسی."
+                return "کد درست است؛ پیوی تأیید شد. مطمئن شو ربات در کانال مدیر است. حالا قالب کپشن ویدئو را بفرست.\n\nهر خطی که می‌خواهی از اطلاعات خودکار پر شود، از این علامت‌ها استفاده کن:\n{title} = عنوان ویدئو\n{description} = توضیحات\n{url} = لینک ویدئو\n{source} = منبع\n\nنمونه (همین را می‌توانی کپی کنی):\n🎬 {title}\n\n📝 {description}\n🔗 {url}\n\n#Minecraft #BLOOD\n\nمتن‌های ثابت و ایموجی‌ها را هم می‌توانی دلخواه بنویسی."
             STATE["video_caption"] = ""
             if CFG.get("auto_mod_enabled", True):
                 STATE["setup_step"] = "mod_caption"
@@ -763,13 +775,6 @@ def handle_message(text):
             STATE["verify_code"] = ""
             STATE["verify_expires"] = 0
             save_state()
-        # Ignore all updates originating from the publishing channel.
-        # VYRO supplies CHAT_ID for the incoming chat; replies stay private.
-        incoming_chat = str(globals().get("CHAT_ID", "") or "")
-        _, publish_target = active_target()
-        publish_chat = str(publish_target.get("chat_id", "") or "")
-        if incoming_chat and publish_chat and incoming_chat == publish_chat:
-            return ""
         if STATE.get("setup_step") == "video_caption":
             STATE["video_caption"] = raw
             STATE["setup_step"] = "mod_caption"
@@ -804,6 +809,8 @@ def handle_message(text):
                 "text": intro + "\n\n" + help_text(),
                 "buttons": [
                     ["🔎 جست‌وجو", "📋 صف انتشار"],
+                    ["🚀 ارسال همین الان", "⏭️ پست بعدی"],
+                    ["🎮 Java", "🟩 Bedrock", "🔀 هر دو"],
                     ["📊 وضعیت", "⚙️ تنظیمات"]
                 ]
             }
@@ -832,7 +839,7 @@ def handle_message(text):
             return begin_channel_verification(target)
         if command in ("/platform", "/edition", "پلتفرم"):
             if len(parts) < 2:
-                return "🎮 پلتفرم فعلی: " + platform_label() + "\\nبرای تغییر: /platform java یا /platform bedrock یا /platform both"
+                return "🎮 پلتفرم فعلی: " + platform_label() + "\nبرای تغییر: /platform java یا /platform bedrock یا /platform both"
             selected = parts[1].lower()
             aliases = {"بدراک": "bedrock", "bedrock": "bedrock", "جاوا": "java", "java": "java", "هر دو": "both", "both": "both"}
             selected = aliases.get(selected, selected)
@@ -842,25 +849,29 @@ def handle_message(text):
             save_config()
             return "✅ پلتفرم جست‌وجو روی " + platform_label() + " تنظیم شد."
         if command == "/platform_menu":
-            return "🎮 انتخاب پلتفرم\\n/java — Java\\n/platform bedrock — Bedrock\\n/platform both — هر دو"
+            return "🎮 انتخاب پلتفرم\n/java — Java\n/platform bedrock — Bedrock\n/platform both — هر دو"
         if command in ("/post_now", "/send_now", "ارسال فوری", "ارسال همین الان"):
             if not enabled_targets():
                 return "❌ مقصد انتشار تنظیم نشده است. ابتدا /channel را تنظیم کن."
-            pending = list(STATE.get("pending", {}).values())
+            platform = normalize_platform()
+            def allowed_for_platform(candidate):
+                kind = candidate.get("kind")
+                return platform == "both" or (platform == "java" and kind in ("project", "video")) or (platform == "bedrock" and kind == "bedrock")
+            pending = [x for x in STATE.get("pending", {}).values() if allowed_for_platform(x)]
             errors = []
             if not pending:
                 found, errors = scan_and_queue()
-                pending = list(STATE.get("pending", {}).values())
+                pending = [x for x in STATE.get("pending", {}).values() if allowed_for_platform(x)]
             if not pending:
-                detail = "\\n".join(errors) if errors else "منبع فعلاً محتوای تازه‌ای برنگرداند."
-                return "❌ چیزی برای انتشار پیدا نشد.\\n" + detail
+                detail = "\n".join(errors) if errors else "منبع فعلاً محتوای تازه‌ای برنگرداند."
+                return "❌ چیزی برای انتشار پیدا نشد.\n" + detail
             item = pending[0]
             ok, detail = publish_item(item, force=True)
             if ok:
                 STATE.get("pending", {}).pop(item["id"], None)
                 save_state()
-                return "✅ پست واقعاً توسط API مقصد پذیرفته شد.\\n\\n" + detail
-            return "❌ ارسال ناموفق بود؛ API مقصد پست را تأیید نکرد.\\n" + detail
+                return "✅ پست واقعاً توسط API مقصد پذیرفته شد.\n\n" + detail
+            return "❌ ارسال ناموفق بود؛ API مقصد پست را تأیید نکرد.\n" + detail
         if command in ("/next", "/next_post", "پست بعدی"):
             return next_post_text()
         if command in ("/settings", "تنظیمات"):
@@ -885,13 +896,13 @@ def handle_message(text):
             save_config()
             items, errors = scan_and_queue()
             if not items:
-                return "چیزی پیدا نشد. اسم دیگری امتحان کن." + (("\\n" + "\\n".join(errors)) if errors else "")
+                return "چیزی پیدا نشد. اسم دیگری امتحان کن." + (("\n" + "\n".join(errors)) if errors else "")
             lines = ["نتایج جست‌وجو:"]
             for item in items[:10]:
                 lines.append(f"- {item['title']} | ID: {item['id']}")
             lines.append("برای پیش‌نمایش: /preview شناسه")
             lines.append("برای انتشار: /approve شناسه")
-            return "\\n".join(lines)
+            return "\n".join(lines)
         if command == "/queue":
             pending = list(STATE.get("pending", {}).values())
             if not pending:
