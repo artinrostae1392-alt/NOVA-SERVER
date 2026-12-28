@@ -25,6 +25,7 @@ from pathlib import Path
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 import requests
+import threading
 
 def choose_data_directory():
     """Choose a writable persistent directory; embedded hosts may expose / as read-only."""
@@ -68,6 +69,8 @@ except OSError:
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", handlers=_handlers)
 LOG = logging.getLogger("BLOOD")
 SESSION = requests.Session()
+_PUBLISHING_IDS = set()
+_PUBLISHING_LOCK = threading.Lock()
 SESSION.headers.update({"User-Agent": "BLOOD-VYRO/2.0"})
 MODRINTH = "https://api.modrinth.com/v2"
 RUNTIME_TOKEN = str(globals().get("BOT_TOKEN", "") or "")
@@ -271,13 +274,14 @@ def rubika_send_image(target, path, caption):
     chat_id = target.get("chat_id", "")
     if not chat_id:
         return False, "تنظیمات مقصد روبیکا ناقص است."
+    path = Path(path)
+    if not path.is_file() or path.stat().st_size <= 0:
+        return False, "فایل تصویر روی سرور وجود ندارد یا خالی است."
     try:
-        file_id, detail = rubika_upload_file(target, path, "Image")
-        if not file_id:
-            return False, detail
+        # Rubika Bot API accepts a local path_file and performs upload itself.
         data = rubika_request(target, "sendImage", {
             "chat_id": chat_id,
-            "file_id": file_id,
+            "path_file": str(path),
             "text": caption[:900]
         })
     except Exception as exc:
@@ -708,20 +712,19 @@ def rubika_send_file(target, path, caption):
     chat_id = target.get("chat_id", "")
     if not chat_id:
         return False, "تنظیمات مقصد روبیکا ناقص است."
+    path = Path(path)
+    if not path.is_file() or path.stat().st_size <= 0:
+        return False, "فایل مود روی سرور وجود ندارد یا خالی است."
     try:
-        file_id, detail = rubika_upload_file(target, path, "File")
-        if not file_id:
-            return False, detail
+        # Use the documented Bot API path_file flow; do not upload then resend.
         data = rubika_request(target, "sendFile", {
             "chat_id": chat_id,
-            "file_id": file_id,
+            "path_file": str(path),
             "text": caption[:900]
         })
     except Exception as exc:
-        return False, "خطای آپلود یا ارسال فایل روبیکا: " + str(exc)
-    if not isinstance(data, dict):
-        return False, "پاسخ نامعتبر روبیکا در sendFile: " + str(data)[:500]
-    if str(data.get("status", "")).upper() != "OK":
+        return False, "خطای ارسال فایل روبیکا: " + str(exc)
+    if not isinstance(data, dict) or str(data.get("status", "")).upper() != "OK":
         return False, "روبیکا فایل را نپذیرفت؛ پاسخ API: " + rubika_error_detail(data)
     return True, "Rubika: file sent"
 
@@ -735,7 +738,7 @@ def enabled_targets():
     return []
 
 
-def publish_item(item, force=False):
+def _publish_item_impl(item, force=False):
     if not force and not CFG.get("auto_publish", False):
         return False, "انتشار خودکار خاموش است."
     if not can_publish_now(force=force):
@@ -823,6 +826,18 @@ def publish_item(item, force=False):
     save_state()
     return False, "\n".join(results) or "هیچ محتوایی برای ارسال آماده نشد."
 
+
+def publish_item(item, force=False):
+    key = str(item.get("fingerprint") or item.get("id") or item.get("url") or item.get("title") or "unknown")
+    with _PUBLISHING_LOCK:
+        if key in _PUBLISHING_IDS:
+            return False, "این محتوا همین حالا در حال انتشار است؛ درخواست تکراری نادیده گرفته شد."
+        _PUBLISHING_IDS.add(key)
+    try:
+        return _publish_item_impl(item, force=force)
+    finally:
+        with _PUBLISHING_LOCK:
+            _PUBLISHING_IDS.discard(key)
 
 def record_history(item, status, detail=""):
     STATE.setdefault("history", []).append({
