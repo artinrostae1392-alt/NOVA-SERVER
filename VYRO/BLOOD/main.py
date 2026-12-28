@@ -84,7 +84,7 @@ DEFAULT_CONFIG = {
     "telegram": {"enabled": False, "bot_token": "", "chat_id": ""},
     "rubika": {"enabled": False, "bot_token": "", "chat_id": ""},
     "rss_feeds": ["https://www.youtube.com/feeds/videos.xml?channel_id=UC1sELGmy5jp5fQUugmuYlXQ"],
-    "bedrock_rss_feeds": [],
+    "bedrock_rss_feeds": ["https://mcpedl.com/feed/"],
     "post_template": "🧱 {title}\n\n{description}\n\nنسخه: {versions}\nلودر: {loaders}\nدانلود: {url}\n\n#Minecraft #BLOOD",
     "video_template": "🎬 {title}\n{url}\n#Minecraft",
     "auto_publish": False,
@@ -387,17 +387,18 @@ def discover_candidates(include_rss=True):
     candidates = []
     errors = []
     try:
-        hits, error = modrinth_search()
-        if error:
-            errors.append(error)
-        else:
-            for hit in hits:
-                try:
-                    candidate = make_project_candidate(hit)
-                    if candidate:
-                        candidates.append(candidate)
-                except Exception:
-                    LOG.exception("Could not inspect Modrinth candidate")
+        if normalize_platform() in ("java", "both"):
+            hits, error = modrinth_search()
+            if error:
+                errors.append(error)
+            else:
+                for hit in hits:
+                    try:
+                        candidate = make_project_candidate(hit)
+                        if candidate:
+                            candidates.append(candidate)
+                    except Exception:
+                        LOG.exception("Could not inspect Modrinth candidate")
     except Exception as exc:
         LOG.exception("Modrinth search failed")
         errors.append("Modrinth: " + str(exc))
@@ -440,7 +441,9 @@ MAIN_KEYPAD = {
     "rows": [
         {"buttons": [{"button_text": "🔎 جست‌وجو", "id": "blood_scan", "type": "Simple"}, {"button_text": "📋 صف انتشار", "id": "blood_queue", "type": "Simple"}]},
         {"buttons": [{"button_text": "🎬 ویدئوها", "id": "blood_videos", "type": "Simple"}, {"button_text": "🧱 بدراک", "id": "blood_bedrock", "type": "Simple"}]},
-        {"buttons": [{"button_text": "📊 وضعیت", "id": "blood_status", "type": "Simple"}, {"button_text": "⚙️ تنظیمات و راهنما", "id": "blood_settings", "type": "Simple"}]}
+        {"buttons": [{"button_text": "📊 وضعیت", "id": "blood_status", "type": "Simple"}, {"button_text": "⚙️ تنظیمات و راهنما", "id": "blood_settings", "type": "Simple"}]},
+        {"buttons": [{"button_text": "🚀 ارسال همین الان", "id": "blood_post_now", "type": "Simple"}, {"button_text": "⏭️ پست بعدی", "id": "blood_next", "type": "Simple"}]},
+        {"buttons": [{"button_text": "🎮 Java", "id": "blood_java", "type": "Simple"}, {"button_text": "🟩 Bedrock", "id": "blood_bedrock_platform", "type": "Simple"}, {"button_text": "🔀 هر دو", "id": "blood_both", "type": "Simple"}]}
     ],
     "resize_keyboard": True,
     "on_time_keyboard": False
@@ -452,6 +455,12 @@ BUTTON_COMMANDS = {
     "🧱 بدراک": "/bedrock", "بدراک": "/bedrock",
     "📊 وضعیت": "/status", "وضعیت": "/status",
     "⚙️ تنظیمات": "/settings", "⚙️ تنظیمات و راهنما": "/settings", "تنظیمات": "/settings",
+    "🚀 ارسال همین الان": "/post_now", "ارسال همین الان": "/post_now",
+    "⏭️ پست بعدی": "/next", "پست بعدی": "/next",
+    "🎮 Java": "/platform java", "Java": "/platform java",
+    "🟩 Bedrock": "/platform bedrock", "Bedrock": "/platform bedrock",
+    "🧱 بدراک": "/bedrock", "بدراک": "/bedrock",
+    "🔀 هر دو": "/platform both", "هر دو": "/platform both",
     "راهنما": "/help"
 }
 def rubika_error_detail(data):
@@ -624,11 +633,26 @@ def get_pending(item_id):
     return None
 
 
+def platform_label():
+    return {"java": "Minecraft Java", "bedrock": "Minecraft Bedrock", "both": "Java + Bedrock"}[normalize_platform()]
+
+
+def next_post_text():
+    if not CFG.get("auto_publish", False):
+        return "⏸ انتشار خودکار خاموش است. برای ارسال دستی از «🚀 ارسال همین الان» استفاده کن."
+    last = float(STATE.get("last_auto_cycle", 0) or 0)
+    due = max(time.time(), last + 2 * 3600) if last else time.time()
+    when = datetime.fromtimestamp(due).strftime("%Y-%m-%d ساعت %H:%M")
+    pending = list(STATE.get("pending", {}).values())
+    upcoming = pending[0].get("title", "هنوز محتوایی در صف نیست") if pending else "هنوز محتوایی در صف نیست"
+    return "⏭️ پست بعدی\n\nزمان بررسی/ارسال خودکار: " + when + "\nمحتوای آماده: " + upcoming + "\n\nاین زمان تقریبی است؛ اگر منبع محتوای تازه نداشته باشد، پستی ارسال نمی‌شود."
+
+
 def status_text():
     targets = [name for name, _ in enabled_targets()] or ["هیچ‌کدام"]
     return (
         "🩸 BLOOD — وضعیت\n"
-        f"پلتفرم: {normalize_platform()}\n"
+        f"پلتفرم: {platform_label()}\n"
         f"نوع محتوا: {CFG.get('content_type')}\n"
         f"نسخه: {CFG.get('minecraft_version')}\n"
         f"لودر: {CFG.get('loader')}\n"
@@ -639,7 +663,8 @@ def status_text():
         f"انتشار خودکار: {'روشن' if CFG.get('auto_publish') else 'خاموش'}\n"
         f"ارسال ویدئو: {'روشن' if CFG.get('auto_video_enabled', True) else 'خاموش'}\\n"
         f"ارسال ماد: {'روشن' if CFG.get('auto_mod_enabled', True) else 'خاموش'}\\n"
-        f"ارسال فایل پیوست: {'روشن' if CFG.get('attach_files') else 'خاموش'}"
+        f"ارسال فایل پیوست: {'روشن' if CFG.get('attach_files') else 'خاموش'}\\n"
+        + next_post_text()
     )
 
 
@@ -652,31 +677,36 @@ def active_target():
 def settings_text():
     name, target = active_target()
     channel = target.get("chat_id") or "تنظیم نشده"
-    rss_count = len(CFG.get("rss_feeds", [])) if isinstance(CFG.get("rss_feeds"), list) else 0
+    java_count = len(CFG.get("rss_feeds", [])) if isinstance(CFG.get("rss_feeds"), list) else 0
+    bedrock_count = len(CFG.get("bedrock_rss_feeds", [])) if isinstance(CFG.get("bedrock_rss_feeds"), list) else 0
     return (
-        "تنظیمات BLOOD\\n"
-        f"مقصد انتشار: {name}\\n"
-        f"کانال: {channel}\\n"
-        f"خوراک RSS: {rss_count}\\n"
-        f"انتشار خودکار: {'روشن' if CFG.get('auto_publish') else 'خاموش'}\\n"
-        f"ارسال ویدئو: {'روشن' if CFG.get('auto_video_enabled', True) else 'خاموش'}\\n"
-        f"ارسال ماد: {'روشن' if CFG.get('auto_mod_enabled', True) else 'خاموش'}\\n"
-        "دستورات: /video_on /video_off /mod_on /mod_off\\n"
+        "⚙️ تنظیمات BLOOD\\n\\n"
+        f"🎮 پلتفرم: {platform_label()}\\n"
+        f"📣 مقصد انتشار: {name}\\n"
+        f"🔗 کانال: {channel}\\n"
+        f"📡 منابع Java: {java_count} | منابع Bedrock: {bedrock_count}\\n"
+        f"⏱ انتشار خودکار: {'روشن' if CFG.get('auto_publish') else 'خاموش'}\\n"
+        f"🎬 ویدئو: {'روشن' if CFG.get('auto_video_enabled', True) else 'خاموش'}\\n"
+        f"🧩 ماد/افزونه: {'روشن' if CFG.get('auto_mod_enabled', True) else 'خاموش'}\\n\\n"
+        "تغییر پلتفرم: /platform java یا /platform bedrock یا /platform both\\n"
         "تنظیم کانال: /channel شناسه_کانال"
     )
 
+
 def help_text():
     return (
-        "BLOOD آماده است.\\n"
-        "/channel شناسه_کانال — تنظیم مقصد انتشار\\n"
-        "/scan نام محتوا — جست‌وجو\\n"
-        "/queue — صف انتشار\\n"
-        "/preview شناسه — پیش‌نمایش\\n"
-        "/approve شناسه — انتشار در کانال\\n"
-        "/status — وضعیت\\n"
-        "/settings — تنظیمات\\n"
-        "/video_on یا /video_off — روشن/خاموش ویدئو\\n"
-        "/mod_on یا /mod_off — روشن/خاموش ماد"
+        "🩸 BLOOD | راهنمای سریع\\n\\n"
+        "🔎 جست‌وجو: /scan نام\\n"
+        "📋 صف: /queue\\n"
+        "👁 پیش‌نمایش: /preview شناسه\\n"
+        "🚀 ارسال فوری: /post_now\\n"
+        "⏭ پست بعدی: /next\\n"
+        "🎮 پلتفرم: /platform java | bedrock | both\\n"
+        "📊 وضعیت: /status\\n"
+        "⚙️ تنظیمات: /settings\\n"
+        "📣 کانال: /channel شناسه\\n"
+        "🎬 ویدئو: /video_on یا /video_off\\n"
+        "🧩 ماد: /mod_on یا /mod_off"
     )
 
 def begin_channel_verification(target):
@@ -733,6 +763,13 @@ def handle_message(text):
             STATE["verify_code"] = ""
             STATE["verify_expires"] = 0
             save_state()
+        # Ignore all updates originating from the publishing channel.
+        # VYRO supplies CHAT_ID for the incoming chat; replies stay private.
+        incoming_chat = str(globals().get("CHAT_ID", "") or "")
+        _, publish_target = active_target()
+        publish_chat = str(publish_target.get("chat_id", "") or "")
+        if incoming_chat and publish_chat and incoming_chat == publish_chat:
+            return ""
         if STATE.get("setup_step") == "video_caption":
             STATE["video_caption"] = raw
             STATE["setup_step"] = "mod_caption"
@@ -793,6 +830,39 @@ def handle_message(text):
         if command == "/verify":
             name, target = active_target()
             return begin_channel_verification(target)
+        if command in ("/platform", "/edition", "پلتفرم"):
+            if len(parts) < 2:
+                return "🎮 پلتفرم فعلی: " + platform_label() + "\\nبرای تغییر: /platform java یا /platform bedrock یا /platform both"
+            selected = parts[1].lower()
+            aliases = {"بدراک": "bedrock", "bedrock": "bedrock", "جاوا": "java", "java": "java", "هر دو": "both", "both": "both"}
+            selected = aliases.get(selected, selected)
+            if selected not in ("java", "bedrock", "both"):
+                return "گزینه معتبر نیست. فقط java، bedrock یا both را انتخاب کن."
+            CFG["platform"] = selected
+            save_config()
+            return "✅ پلتفرم جست‌وجو روی " + platform_label() + " تنظیم شد."
+        if command == "/platform_menu":
+            return "🎮 انتخاب پلتفرم\\n/java — Java\\n/platform bedrock — Bedrock\\n/platform both — هر دو"
+        if command in ("/post_now", "/send_now", "ارسال فوری", "ارسال همین الان"):
+            if not enabled_targets():
+                return "❌ مقصد انتشار تنظیم نشده است. ابتدا /channel را تنظیم کن."
+            pending = list(STATE.get("pending", {}).values())
+            errors = []
+            if not pending:
+                found, errors = scan_and_queue()
+                pending = list(STATE.get("pending", {}).values())
+            if not pending:
+                detail = "\\n".join(errors) if errors else "منبع فعلاً محتوای تازه‌ای برنگرداند."
+                return "❌ چیزی برای انتشار پیدا نشد.\\n" + detail
+            item = pending[0]
+            ok, detail = publish_item(item, force=True)
+            if ok:
+                STATE.get("pending", {}).pop(item["id"], None)
+                save_state()
+                return "✅ پست واقعاً توسط API مقصد پذیرفته شد.\\n\\n" + detail
+            return "❌ ارسال ناموفق بود؛ API مقصد پست را تأیید نکرد.\\n" + detail
+        if command in ("/next", "/next_post", "پست بعدی"):
+            return next_post_text()
         if command in ("/settings", "تنظیمات"):
             return settings_text()
         if command in ("/video_on", "/video_off", "/mod_on", "/mod_off", "ویدئو روشن", "ویدئو خاموش", "ماد روشن", "ماد خاموش"):
