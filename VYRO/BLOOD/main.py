@@ -105,7 +105,7 @@ DEFAULT_CONFIG = {
 DEFAULT_STATE = {
     "seen": [], "pending": {}, "history": [],
     "last_post": 0, "day": "", "daily_count": 0,
-    "last_scheduler_minute": "", "channel_verified": False, "verify_code": "", "verify_expires": 0, "setup_step": "", "last_auto_cycle": 0, "video_caption": "", "mod_caption": "", "file_caption": ""
+    "last_scheduler_minute": "", "channel_verified": False, "verify_code": "", "verify_expires": 0, "setup_step": "", "last_auto_cycle": 0, "video_caption": "", "mod_caption": "", "file_caption": "", "caption_review_id": "", "caption_review_approved": False
 }
 
 
@@ -278,7 +278,7 @@ def rubika_send_image(target, path, caption):
         file_id, upload_detail = rubika_upload_file(target, path, "Image")
         if not file_id:
             return False, "آپلود تصویر روبیکا ناموفق بود: " + upload_detail
-        data = rubika_request(target, "sendFile", {
+        data = rubika_request(target, "sendImage", {
             "chat_id": chat_id,
             "file_id": file_id,
             "text": caption[:900]
@@ -500,6 +500,8 @@ def render_candidate(item):
         "source": item.get("source", "Modrinth"),
         "url": item.get("url", "")
     })
+    if item.get("caption_override") is not None:
+        return str(item.get("caption_override") or "").strip()
     if item.get("kind") == "project":
         template = STATE.get("mod_caption") or CFG.get("post_template", DEFAULT_CONFIG["post_template"])
     else:
@@ -629,6 +631,11 @@ BUTTON_COMMANDS = {
     "🕘 تاریخچه": "/history", "تاریخچه": "/history",
     "❔ راهنمای دستورات": "/help", "❔ راهنما": "/help", "راهنما": "/help",
     "🏠 منوی اصلی": "/start", "شروع": "/start", "منو": "/start", "منوی اصلی": "/start",
+    "📚 بخش محتوا": "/menu_content", "⚙️ بخش تنظیمات": "/menu_settings", "🚀 بخش انتشار": "/menu_publish",
+    "⬅️ بازگشت به منو": "/start", "🖼️ قالب کپشن": "/caption_templates", "🧾 پیش‌نمایش/تأیید": "/queue",
+    "✅ تأیید کپشن": "/caption_confirm", "✅ تایید کپشن": "/caption_confirm",
+    "✏️ ویرایش کپشن": "/caption_edit", "✏️ تغییر کپشن": "/caption_edit", "✏️ تغییر کپشن بعد از تأیید": "/caption_edit",
+    "🚀 انتشار نهایی": "/caption_publish", "❌ لغو بررسی": "/caption_cancel",
     "blood_scan": "/scan", "blood_queue": "/queue", "blood_videos": "/videos",
     "blood_bedrock": "/bedrock", "blood_status": "/status", "blood_settings": "/settings",
     "blood_post_now": "/post_now", "blood_next": "/next", "blood_java": "/platform java",
@@ -1010,6 +1017,38 @@ def finish_caption_setup():
     return "تنظیمات کامل شد. انتشار خودکار هر دو ساعت فعال شد."
 
 
+def keyboard_response(message, rows):
+    return "KEYBOARD:" + json.dumps({"text": message, "buttons": rows}, ensure_ascii=False)
+
+
+def caption_review_response(item, approved=False, note=""):
+    message = (
+        "🧾 بررسی کپشن پست\\n\\n" + str(item.get("title", "بدون عنوان")) + "\\n\\n"
+        + render_candidate(item) + "\\n\\n"
+        + ("✅ کپشن تأیید شده است." if approved else "📝 کپشن هنوز تأیید نشده است.")
+        + ("\\n" + note if note else "")
+    )
+    rows = (
+        [["🚀 انتشار نهایی"], ["✏️ تغییر کپشن بعد از تأیید"], ["❌ لغو بررسی", "🏠 منوی اصلی"]]
+        if approved else
+        [["✅ تأیید کپشن", "✏️ ویرایش کپشن"], ["❌ لغو بررسی", "🏠 منوی اصلی"]]
+    )
+    return keyboard_response(message, rows)
+
+
+def begin_caption_review(item):
+    STATE["caption_review_id"] = str(item.get("id", ""))
+    STATE["caption_review_approved"] = False
+    STATE["setup_step"] = ""
+    save_state()
+    return caption_review_response(item)
+
+
+def get_caption_review_item():
+    item_id = str(STATE.get("caption_review_id") or "")
+    return get_pending(item_id) if item_id else None
+
+
 def handle_message(text):
     raw = (text or "").strip()
     raw = BUTTON_COMMANDS.get(raw, raw)
@@ -1046,6 +1085,21 @@ def handle_message(text):
             STATE["verify_code"] = ""
             STATE["verify_expires"] = 0
             save_state()
+        if STATE.get("setup_step") == "edit_post_caption":
+            item = get_caption_review_item()
+            if not item:
+                STATE["setup_step"] = ""
+                save_state()
+                return "پست انتخاب‌شده دیگر در صف نیست؛ ویرایش لغو شد."
+            if raw.lower() in ("/cancel_caption", "لغو"):
+                STATE["setup_step"] = ""
+                save_state()
+                return caption_review_response(item, approved=bool(STATE.get("caption_review_approved")))
+            item["caption_override"] = raw
+            STATE["setup_step"] = ""
+            STATE["caption_review_approved"] = False
+            save_state()
+            return caption_review_response(item, approved=False, note="کپشن جدید ذخیره شد؛ برای انتشار باید دوباره تأییدش کنی.")
         if STATE.get("setup_step") == "video_caption":
             STATE["video_caption"] = raw
             STATE["setup_step"] = "mod_caption"
@@ -1087,21 +1141,13 @@ def handle_message(text):
                 intro = "کانال ثبت شده، اما توکن در VYRO موجود نیست."
             else:
                 intro = "ربات آماده است. برای جست‌وجو: /scan نام محتوا"
-            menu = {
-                "text": intro + "\\n\\n" + help_text(),
-                "buttons": [
-                    ["🔎 جست‌وجوی مود", "📋 صف انتشار"],
-                    ["🚀 انتشار فوری", "⏭️ زمان پست بعدی"],
-                    ["🎬 فهرست ویدئوها", "🧱 محتوای Bedrock"],
-                    ["🎮 انتخاب Java", "🟩 انتخاب Bedrock"],
-                    ["🔀 هر دو پلتفرم", "📊 وضعیت ربات"],
-                    ["⚙️ تنظیمات", "🕘 تاریخچه"],
-                    ["▶️ روشن‌کردن ویدئو", "⏸ خاموش‌کردن ویدئو"],
-                    ["🧩 روشن‌کردن مود", "⏸ خاموش‌کردن مود"],
-                    ["❔ راهنمای دستورات", "🏠 منوی اصلی"]
-                ]
-            }
-            return "KEYBOARD:" + json.dumps(menu, ensure_ascii=False)
+            return keyboard_response(intro + "\\n\\n" + help_text(), [
+                ["🔎 جست‌وجو", "📋 صف انتشار"],
+                ["🚀 بخش انتشار", "🧾 پیش‌نمایش/تأیید"],
+                ["📚 بخش محتوا", "⚙️ بخش تنظیمات"],
+                ["📊 وضعیت", "🕘 تاریخچه"],
+                ["🖼️ قالب کپشن", "❔ راهنما"]
+            ])
         if command in ("/channel", "/setchannel", "کانال"):
             if len(parts) < 2:
                 return "شناسه چت کانال را بفرست. مثال: /channel CHAT_ID (شناسه‌ای که API روبیکا برای کانال می‌دهد)"
@@ -1135,6 +1181,29 @@ def handle_message(text):
             return "✅ پلتفرم ذخیره شد: " + platform_label()
         if command == "/platform_menu":
             return "🎮 انتخاب پلتفرم\n/java — Java\n/platform bedrock — Bedrock\n/platform both — هر دو"
+        if command == "/menu_content":
+            return keyboard_response("📚 بخش محتوا", [
+                ["🔎 جست‌وجوی مود", "🎬 فهرست ویدئوها"],
+                ["🧱 محتوای Bedrock", "📋 صف انتشار"],
+                ["⬅️ بازگشت به منو"]
+            ])
+        if command == "/menu_settings":
+            return keyboard_response("⚙️ بخش تنظیمات", [
+                ["🎮 انتخاب Java", "🟩 انتخاب Bedrock"],
+                ["🔀 هر دو پلتفرم", "📊 وضعیت ربات"],
+                ["▶️ روشن‌کردن ویدئو", "⏸ خاموش‌کردن ویدئو"],
+                ["🧩 روشن‌کردن مود", "⏸ خاموش‌کردن مود"],
+                ["🖼️ قالب کپشن", "🕘 تاریخچه"],
+                ["⬅️ بازگشت به منو"]
+            ])
+        if command == "/menu_publish":
+            return keyboard_response("🚀 بخش انتشار", [
+                ["🚀 انتشار فوری", "📋 صف انتشار"],
+                ["⏭️ زمان پست بعدی", "🕘 تاریخچه"],
+                ["⬅️ بازگشت به منو"]
+            ])
+        if command == "/caption_templates":
+            return "برای ویرایش کپشن یک پست، شناسه آن را از صف بردار و /approve شناسه را بفرست. پس از تأیید هم امکان تغییر کپشن باقی می‌ماند."
         if command in ("/post_now", "/send_now", "ارسال فوری", "ارسال همین الان"):
             # Manual publishing intentionally bypasses the automatic quiet-hour
             # window and interval; the daily safety quota remains in force.
@@ -1162,7 +1231,13 @@ def handle_message(text):
         if command in ("/next", "/next_post", "پست بعدی"):
             return next_post_text()
         if command in ("/settings", "تنظیمات"):
-            return settings_text()
+            return keyboard_response(settings_text(), [
+                ["🎮 انتخاب Java", "🟩 انتخاب Bedrock"],
+                ["🔀 هر دو پلتفرم", "🖼️ قالب کپشن"],
+                ["▶️ روشن‌کردن ویدئو", "⏸ خاموش‌کردن ویدئو"],
+                ["🧩 روشن‌کردن مود", "⏸ خاموش‌کردن مود"],
+                ["⬅️ بازگشت به منو"]
+            ])
         if command in ("/video_on", "/video_off", "/mod_on", "/mod_off", "ویدئو روشن", "ویدئو خاموش", "ماد روشن", "ماد خاموش"):
             if command in ("/video_on", "/video_off", "ویدئو روشن", "ویدئو خاموش"):
                 enabled = command in ("/video_on", "ویدئو روشن")
@@ -1206,12 +1281,46 @@ def handle_message(text):
                 return "این شناسه در صف وجود ندارد؛ ابتدا /scan را اجرا کن."
             if command in ("/preview", "پیش‌نمایش"):
                 return preview(item)
+            return begin_caption_review(item)
+        if command == "/caption_confirm":
+            item = get_caption_review_item()
+            if not item:
+                return "موردی برای تأیید کپشن انتخاب نشده است؛ از صف /approve شناسه را بفرست."
+            STATE["caption_review_approved"] = True
+            save_state()
+            return caption_review_response(item, approved=True, note="می‌توانی منتشر کنی یا حتی بعد از تأیید، کپشن را تغییر بدهی.")
+        if command == "/caption_edit":
+            item = get_caption_review_item()
+            if not item:
+                return "موردی برای ویرایش انتخاب نشده است؛ ابتدا /approve شناسه را بفرست."
+            STATE["setup_step"] = "edit_post_caption"
+            save_state()
+            return "✏️ کپشن جدید را کامل بفرست. این متن جایگزین کپشن فعلی همین پست می‌شود. برای لغو /cancel_caption را بفرست."
+        if command == "/caption_cancel":
+            STATE["caption_review_id"] = ""
+            STATE["caption_review_approved"] = False
+            STATE["setup_step"] = ""
+            save_state()
+            return "بررسی کپشن لغو شد."
+        if command == "/caption_publish":
+            item = get_caption_review_item()
+            if not item:
+                return "موردی برای انتشار انتخاب نشده است."
+            if not STATE.get("caption_review_approved"):
+                return "ابتدا کپشن را تأیید کن."
             ok, detail = publish_item(item, force=True)
             if ok:
                 STATE.get("pending", {}).pop(item["id"], None)
+                STATE["caption_review_id"] = ""
+                STATE["caption_review_approved"] = False
                 save_state()
-                return "انتشار انجام شد:\n" + detail
-            return "انتشار انجام نشد:\n" + detail
+                return "✅ انتشار انجام شد:\\n" + detail
+            return "❌ ارسال ناموفق بود؛ پست در صف باقی ماند.\\n" + detail
+        if command == "/cancel_caption":
+            STATE["setup_step"] = ""
+            save_state()
+            item = get_caption_review_item()
+            return caption_review_response(item, approved=bool(STATE.get("caption_review_approved"))) if item else "ویرایش کپشن لغو شد."
         if command == "/history":
             rows = STATE.get("history", [])[-10:]
             if not rows:
