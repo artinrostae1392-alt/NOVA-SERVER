@@ -274,20 +274,19 @@ def rubika_send_image(target, path, caption):
     chat_id = target.get("chat_id", "")
     if not chat_id:
         return False, "تنظیمات مقصد روبیکا ناقص است."
-    path = Path(path)
-    if not path.is_file() or path.stat().st_size <= 0:
-        return False, "فایل تصویر روی سرور وجود ندارد یا خالی است."
     try:
-        # Rubika Bot API accepts a local path_file and performs upload itself.
-        data = rubika_request(target, "sendImage", {
+        file_id, upload_detail = rubika_upload_file(target, path, "Image")
+        if not file_id:
+            return False, "آپلود تصویر روبیکا ناموفق بود: " + upload_detail
+        data = rubika_request(target, "sendFile", {
             "chat_id": chat_id,
-            "path_file": str(path),
+            "file_id": file_id,
             "text": caption[:900]
         })
     except Exception as exc:
         return False, "خطای ارسال تصویر روبیکا: " + str(exc)
     if not isinstance(data, dict) or str(data.get("status", "")).upper() != "OK":
-        return False, rubika_error_detail(data)
+        return False, "روبیکا تصویر را نپذیرفت؛ پاسخ API: " + rubika_error_detail(data)
     return True, "Rubika: image sent"
 
 
@@ -712,14 +711,13 @@ def rubika_send_file(target, path, caption):
     chat_id = target.get("chat_id", "")
     if not chat_id:
         return False, "تنظیمات مقصد روبیکا ناقص است."
-    path = Path(path)
-    if not path.is_file() or path.stat().st_size <= 0:
-        return False, "فایل مود روی سرور وجود ندارد یا خالی است."
     try:
-        # Use the documented Bot API path_file flow; do not upload then resend.
+        file_id, upload_detail = rubika_upload_file(target, path, "File")
+        if not file_id:
+            return False, "آپلود فایل روبیکا ناموفق بود: " + upload_detail
         data = rubika_request(target, "sendFile", {
             "chat_id": chat_id,
-            "path_file": str(path),
+            "file_id": file_id,
             "text": caption[:900]
         })
     except Exception as exc:
